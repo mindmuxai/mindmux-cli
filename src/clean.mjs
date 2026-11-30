@@ -1,3 +1,4 @@
+import { acquireAuthResetGate } from './auth-reset-gate.mjs';
 import { removeStaleProcessLock } from './process-lock.mjs';
 import { removeStaleLoginLaunchLock } from './login-lock.mjs';
 import { pendingLogin } from './login-session.mjs';
@@ -88,24 +89,28 @@ export async function clean(root, flags = {}, dependencies = {}) {
   if (JSON.stringify(current) !== JSON.stringify(plan)) throw new Error('Configuration changed during confirmation. Run clean again.');
   if (existsSync(join(plan.runtime, 'write.lock'))) throw new Error('A local Brain write is active. Finish it before running clean.');
   if (existsSync(join(plan.home, 'update.lock'))) throw new Error('A CLI update is active. Finish it before running clean.');
-  if (!flags['keep-login']) {
-    // Authorization may have started while the confirmation prompt was open.
-    if (pendingLogin()) throw new Error('Browser authorization is pending. Complete it or wait for it to expire before clearing login.');
-    const auth = join(plan.home, 'auth');
-    if (existsSync(auth)) {
-      for (const name of readdirSync(auth)) {
-        if (/^login-[a-f0-9]{64}\.json\.launch\.lock$/.test(name)) removeStaleLoginLaunchLock(join(auth, name));
-        else if (/^[a-f0-9]{64}\.json\.lock$/.test(name)) removeStaleProcessLock(join(auth, name));
-      }
-      if (readdirSync(auth).some(name => name.endsWith('.lock'))) throw new Error('CLI authentication is busy. Stop active agents or finish login before running clean.');
-    }
-  }
-  mkdirSync(plan.runtime, { recursive: true, mode: 0o700 });
-  const lock = join(plan.runtime, 'setup.lock');
-  try { mkdirSync(lock); } catch { throw new Error(`Another setup/remove/clean is active: ${lock}`); }
-  const unlock = () => rmSync(lock, { recursive: true, force: true });
-  process.once('exit', unlock);
+  const releaseGate = flags['keep-login'] ? () => {} : await acquireAuthResetGate();
+  let unlock;
   try {
+    if (!flags['keep-login']) {
+      // Authorization may have started while the confirmation prompt was open.
+      if (pendingLogin()) throw new Error('Browser authorization is pending. Complete it or wait for it to expire before clearing login.');
+      const auth = join(plan.home, 'auth');
+      if (existsSync(auth)) {
+        for (const name of readdirSync(auth)) {
+          if (/^login-[a-f0-9]{64}\.json\.launch\.lock$/.test(name)) removeStaleLoginLaunchLock(join(auth, name));
+          else if (/^[a-f0-9]{64}\.json\.lock$/.test(name)) removeStaleProcessLock(join(auth, name));
+        }
+        if (readdirSync(auth).some(name => name.endsWith('.lock'))) throw new Error('CLI authentication is busy. Stop active agents or finish login before running clean.');
+      }
+    }
+    mkdirSync(plan.runtime, { recursive: true, mode: 0o700 });
+    const lock = join(plan.runtime, 'setup.lock');
+    try { mkdirSync(lock); } catch { throw new Error(`Another setup/remove/clean is active: ${lock}`); }
+    unlock = () => rmSync(lock, { recursive: true, force: true });
+    process.once('exit', unlock);
+    // A reset-gate wait can outlive the confirmation-time configuration.
+    if (JSON.stringify(cleanPlan(root, flags)) !== JSON.stringify(plan)) throw new Error('Configuration changed during confirmation. Run clean again.');
     await removeSetup(root, {}, { lockHeld: true });
     for (const agent of plan.agents) {
       if (!plan.setup.agents?.[agent]) connect(root, agent, { remove: true });
@@ -139,8 +144,12 @@ export async function clean(root, flags = {}, dependencies = {}) {
     for (const name of readdirSync(plan.runtime)) if (name !== 'setup.lock') rmSync(join(plan.runtime, name), { recursive: true, force: true });
     return { cleaned: true, signedOut: !flags['keep-login'], localDataRemoved: plan.data, cloudDataDeleted: false, next: 'Run mmx setup to start again.' };
   } finally {
-    process.removeListener('exit', unlock); unlock();
-    prune(plan.runtime); prune(join(root, '.mindmux'));
-    for (const dir of ['.codex', '.claude', '.cursor/rules', '.cursor']) prune(join(root, dir));
+    try {
+      if (unlock) {
+        process.removeListener('exit', unlock); unlock();
+        prune(plan.runtime); prune(join(root, '.mindmux'));
+        for (const dir of ['.codex', '.claude', '.cursor/rules', '.cursor']) prune(join(root, dir));
+      }
+    } finally { releaseGate(); }
   }
 }

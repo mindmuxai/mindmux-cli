@@ -3,6 +3,7 @@ import { mkdirSync, existsSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawn } from 'node:child_process';
+import { acquireAuthResetGate } from './auth-reset-gate.mjs';
 import { acquireLoginLaunchLock } from './login-lock.mjs';
 import { homeDir, readJson, writeJson, serverUrl } from './storage.mjs';
 
@@ -32,10 +33,12 @@ export function pendingLogin() {
 export async function startLoginSession(server, { open = false, retry = false } = {}) {
   server = serverUrl(server);
   const path = loginSessionPath(server), lock = `${path}.launch.lock`;
-  mkdirSync(join(homeDir(), 'auth'), { recursive: true, mode: 0o700 });
-  const unlock = acquireLoginLaunchLock(lock);
-  if (!unlock) return loginSession(server);
+  const releaseGate = await acquireAuthResetGate();
+  let unlock;
   try {
+    mkdirSync(join(homeDir(), 'auth'), { recursive: true, mode: 0o700 });
+    unlock = acquireLoginLaunchLock(lock);
+    if (!unlock) return loginSession(server);
     const previous = loginSession(server);
     if (['starting', 'authorization_required'].includes(previous.status) || (previous.status === 'failed' && !retry)) return previous;
     const session = { id: randomUUID(), server, status: 'starting', startedAt: Date.now(), expiresAt: Date.now() + 180000 };
@@ -44,7 +47,7 @@ export async function startLoginSession(server, { open = false, retry = false } 
       { detached: true, stdio: 'ignore', env: process.env });
     await new Promise((resolve, reject) => { worker.once('spawn', resolve); worker.once('error', reject); });
     worker.unref();
-  } finally { unlock(); }
+  } finally { try { unlock?.(); } finally { releaseGate(); } }
   // Usually return the URL on the first call, but never wait for user authorization.
   for (let i = 0; i < 10; i++) {
     const state = loginSession(server);
