@@ -59,7 +59,7 @@ export function formatStatus(report) {
   lines.push(`Hook context: ${hook ? `Delivered to ${hook.agent} at ${hook.time}` : 'No delivery observed for the current setup'}`);
   const review = report.receipts.find(item => item.agent === 'codex' && ['stop', 'review', 'interrupt'].includes(item.event));
   if (review) lines.push(`Codex memory review: ${review.status}${review.outcome ? ` (${review.outcome})` : ''} at ${review.time}`);
-  const failure = report.receipts.find(item => ['error', 'timeout', 'review-failed', 'recovery-exhausted', 'review-expired'].includes(item.status));
+  const failure = report.receipts.find(item => ['error', 'timeout', 'review-failed', 'recovery-exhausted', 'review-expired', 'review-missed', 'review-deferred'].includes(item.status));
   if (failure) lines.push(`Recent issue: ${failure.agent || failure.client}: ${failure.error || failure.status}`);
   lines.push('', report.adoption);
   if (report.binding.kind === 'unbound') lines.push('Run mmx setup to get started.');

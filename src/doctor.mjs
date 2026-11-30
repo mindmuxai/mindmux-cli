@@ -44,9 +44,20 @@ export async function diagnose(root, flags = {}, dependencies = {}) {
   if (report.live) check(report.live.accessible, report.live.accessible ? 'Brain access check passed.' : `Brain access failed: ${report.live.error}`, 'Check your network, login and Brain permissions; rerun mmx doctor --online.');
   if (report.mcpProbe) check(report.mcpProbe.connected, report.mcpProbe.connected ? 'MCP launch and recall check passed.' : `MCP check failed: ${report.mcpProbe.error}`, 'Run mmx doctor --fix to review the managed configuration.');
   const review = report.receipts.find(item => item.agent === 'codex' && ['stop', 'review', 'interrupt'].includes(item.event));
-  if (review && ['review-failed', 'recovery-exhausted', 'review-expired', 'review-unavailable'].includes(review.status)) {
+  if (review && ['review-failed', 'recovery-exhausted', 'review-expired', 'review-unavailable', 'review-missed', 'review-deferred'].includes(review.status)) {
     checks.push({ state: 'warning', message: `Codex memory review: ${review.status}.${review.error ? ` ${review.error}` : ''}`,
       next: 'Inspect mmx status --json. Retry failed Brain operations; use current Codex hooks with session and turn identifiers. Never assume memory was saved.' });
+  }
+  for (const item of report.receipts.filter(item => ['session-start', 'prompt'].includes(item.event) && ['error', 'timeout'].includes(item.status))) {
+    checks.push({ state: 'warning', message: `${item.agent} recall: ${item.status}. The main task was allowed to continue.`,
+      next: 'Run mmx doctor --support for a local redacted report. Use --online separately to check current connectivity.' });
+  }
+  if (report.binding.kind === 'cloud') {
+    const { credentialPath } = await import('./cloud.mjs');
+    const { inspectProcessLock } = await import('./support-report.mjs');
+    const lock = inspectProcessLock(credentialPath(report.binding.server) + '.lock');
+    if (lock.state !== 'absent') checks.push({ state: 'warning', message: `CLI authentication lock: ${lock.state}.`,
+      next: lock.state === 'dead' ? 'The next CLI Cloud operation will reclaim the dead owner lock.' : 'Finish active CLI operations. Unowned legacy locks require inspection; never delete a live lock.' });
   }
   const warnings = [...legacyWarnings(root), ...report.integrations.filter(i => i.existingBrainMdHook).map(i => `${i.agent}: an existing brain.md hook may deliver duplicate context.`)];
   for (const message of warnings) checks.push({ state: 'warning', message, next: 'Review the existing integration before migrating it with mmx setup --migrate.' });

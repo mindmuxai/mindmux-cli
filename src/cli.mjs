@@ -40,6 +40,7 @@ Setup:
   mmx connect --agent cursor|claude-code|codex
   mmx disconnect --agent NAME               remove only owned integration entries
   mmx doctor [--online] [--json]            diagnose configuration and connectivity
+  mmx doctor --support                     print a local, redacted support report
   mmx doctor --fix [--yes]                  review and apply managed configuration repair
 
 Brain (JSON output, automatically uses the selected local/cloud Brain):
@@ -67,8 +68,9 @@ Cloud discovery and low-level access:
 
 Run mmx without arguments in a terminal for the interactive menu.
 All commands accept --project PATH. No automatic cloud-to-local fallback.
-Cursor: startup context + prompt retrieval delivered at first tool call; one stop review.
-Claude Code: startup + prompt context; one stop review. Codex: pre-answer review; Stop recovers a missing review once.
+Cursor: startup context + prompt retrieval delivered at first tool call.
+Claude Code: startup + prompt context. Codex: pre-answer review with verified write receipts.
+Stop records memory status without blocking answers or forcing another turn.
 `;
 
 const UPDATE_HELP = `mmx update — upgrade MindMux CLI and refresh managed integrations
@@ -264,6 +266,11 @@ export async function main(argv = process.argv.slice(2)) {
     return;
   }
   if (command === 'doctor') {
+    if (flags.support) {
+      if (flags.online || flags.fix || flags.yes) throw usageError('--support is local and read-only; do not combine it with --online, --fix or --yes.');
+      const { supportReport } = await import('./support-report.mjs');
+      output(supportReport(root)); return;
+    }
     const { doctor, formatDoctor } = await import('./doctor.mjs');
     const report = await doctor(root, flags);
     if (flags.json) output(report);

@@ -3,7 +3,7 @@ import { usageError } from './errors.mjs';
 
 export const OPTIONS = Object.fromEntries([
   ...['project', 'agent', 'brain-id', 'server', 'workspace-id', 'name', 'description', 'id', 'title', 'category', 'status', 'source', 'expected-version', 'change-kind', 'summary', 'kind', 'args', 'review-token', 'outcome', 'reason', 'manager'].map(key => [key, { type: 'string' }]),
-  ...['local', 'online', 'no-open', 'confirm', 'help', 'version', 'skill', 'yes', 'migrate', 'json', 'keep-login', 'include-external-data', 'fix', 'check', 'refresh-integrations', 'all-projects', 'non-interactive'].map(key => [key, { type: 'boolean' }]),
+  ...['local', 'online', 'no-open', 'confirm', 'help', 'version', 'skill', 'yes', 'migrate', 'json', 'keep-login', 'include-external-data', 'fix', 'check', 'refresh-integrations', 'all-projects', 'non-interactive', 'support'].map(key => [key, { type: 'boolean' }]),
 ]);
 // Parse output intent even when parseArgs rejects another argument. Never mistake
 // string option values or literal arguments after -- for an output flag.
@@ -100,7 +100,7 @@ function brainOutputSchema(operation) {
     case 'roots': return resultObject({ rootPages }, ['rootPages']);
     case 'index': case 'reindex': return resultObject({ body: { type: 'string' }, pages, rootPages, count: { type: 'integer' }, source: { type: 'string' }, generated: { type: 'boolean' } });
     case 'recall': return resultObject({ context: { type: 'string' }, indexSource: { type: 'string' }, pageIds: strings, retrievedPageIds: strings, rootSlugs: strings, count: { type: 'integer' } }, ['context', 'pageIds', 'count']);
-    case 'review': return resultObject({ reviewed: { type: 'boolean' }, outcome: BRAIN_FIELDS.outcome, retryable: { type: 'boolean' } }, ['reviewed', 'outcome']);
+    case 'review': return resultObject({ reviewed: { type: 'boolean' }, outcome: BRAIN_FIELDS.outcome, retryable: { type: 'boolean' }, deferred: { type: 'boolean' } }, ['reviewed', 'outcome']);
     case 'read-root': case 'update-root': return resultObject({ ...rootPage.properties, rootPage });
     default: return resultObject({ ...page.properties, page, raw: { type: 'string' } });
   }
@@ -109,7 +109,7 @@ const setupProperties = Object.fromEntries(['agent', 'brain-id', 'server', 'work
 const otherCommands = {
   setup: { description: 'Login, select a Brain and install project integrations. -agent aliases --non-interactive --json.', effect: 'configuration-and-cloud-write', inputSchema: { type: 'object', properties: setupProperties, additionalProperties: false }, notes: ['Use -agent for resumable Agent setup. input_required is a successful intermediate state. Never guess user selections.', 'Project creation requires explicit confirmation. --local excludes Cloud selection flags. --brain-id excludes --workspace-id/--name. --name requires --workspace-id.'] },
   status: { description: 'Inspect configuration and observed activity.', flags: ['online', 'json'], effect: 'read' },
-  doctor: { description: 'Diagnose connectivity; --fix explicitly repairs configuration.', flags: ['online', 'json', 'fix', 'yes'], effect: 'configuration-write-with-fix' },
+  doctor: { description: 'Diagnose connectivity; --fix explicitly repairs configuration.', flags: ['online', 'json', 'fix', 'yes', 'support'], effect: 'configuration-write-with-fix' },
   update: { description: 'Upgrade with the owning installer and refresh managed connections.', flags: ['check', 'yes', 'json', 'manager', 'refresh-integrations', 'all-projects'], effect: 'installation-write-unless-check' },
   login: { description: 'Authorize Cloud access; use --non-interactive --json for resumable browser authorization.', flags: ['server', 'no-open', 'non-interactive', 'json', 'status'], effect: 'credentials-write' },
   logout: { description: 'Remove saved CLI credentials.', flags: ['server'], effect: 'credentials-write' },

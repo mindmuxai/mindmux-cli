@@ -94,7 +94,7 @@ mmx brain review --review-token TOKEN --outcome already-covered --id PAGE_ID --r
 mmx brain review --review-token TOKEN --outcome deferred --reason "Explain the access or service failure"
 ```
 
-Choose one truthful outcome. `saved` requires successful token-bearing writes with matching read-back versions, not merely reading an existing Page. `already-covered` requires a relevant readable Page. `deferred` records a retryable failure, not a completed review. Later writes invalidate registration; register again after them. Never invent, reuse a stale token or create a Brain Page just to satisfy a review. Without a supplied token, do not invent a review requirement. Keep the final answer focused on the user's task rather than the memory-check protocol.
+Choose one truthful outcome. `saved` requires successful token-bearing writes with matching read-back versions, not merely reading an existing Page. `already-covered` requires a relevant readable Page. `deferred` records a retryable deferral, not a successful save; it allows the answer to finish. Stop does not force another turn for missing or failed memory review. Later writes invalidate registration; register again after them. Never invent, reuse a stale token or create a Brain Page just to satisfy a review. Without a supplied token, do not invent a review requirement. Keep the final answer focused on the user's task rather than the memory-check protocol.
 
 ## Setup and maintenance, only when needed
 

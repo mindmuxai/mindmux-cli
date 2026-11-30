@@ -3,8 +3,9 @@ import { VERSION } from './version.mjs';
 import { createHash, randomBytes } from 'node:crypto';
 import { createServer } from 'node:http';
 import { spawn } from 'node:child_process';
-import { mkdir, rm } from 'node:fs/promises';
-import { mkdirSync, rmSync } from 'node:fs';
+import { mkdirSync } from 'node:fs';
+import { acquireProcessLock } from './process-lock.mjs';
+import { operationBudget, requestTimeout } from './operation-budget.mjs';
 import { join } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
@@ -13,7 +14,7 @@ import { homeDir, readJson, writeJson, serverUrl } from './storage.mjs';
 
 export const credentialPath = server => join(homeDir(), 'auth', `${createHash('sha256').update(server).digest('hex')}.json`);
 export const timedFetch = (url, options = {}) => fetch(url, { ...options,
-  signal: options.signal ? AbortSignal.any([options.signal, AbortSignal.timeout(6000)]) : AbortSignal.timeout(6000) });
+  signal: AbortSignal.any([options.signal, operationBudget()?.signal, AbortSignal.timeout(requestTimeout())].filter(Boolean)) });
 
 export function authorizationSuccessPage() {
   return `<!doctype html>
@@ -50,34 +51,35 @@ export function authorizationSuccessPage() {
 
 const activeLocks = new Set();
 function releaseOnSignal(signal) {
-  for (const path of activeLocks) rmSync(path, { recursive: true, force: true });
+  for (const release of activeLocks) { try { release(); } catch {} }
   process.exit(signal === 'SIGINT' ? 130 : 143);
 }
 const onInterrupt = () => releaseOnSignal('SIGINT');
 const onTerminate = () => releaseOnSignal('SIGTERM');
 
 // Serialize token refresh across overlapping hooks and CLI calls. Never replay a write.
-export async function withAuthLock(server, run) {
+export async function withAuthLock(server, run, { waitMs = operationBudget()?.authWaitMs ?? 15000 } = {}) {
   const path = `${credentialPath(server)}.lock`;
   mkdirSync(join(homeDir(), 'auth'), { recursive: true, mode: 0o700 });
-  const end = Date.now() + 15000;
+  const end = Date.now() + waitMs;
+  let release;
   for (;;) {
-    try { await mkdir(path, { mode: 0o700 }); break; }
-    catch (error) {
-      if (error.code !== 'EEXIST') throw error;
-      if (Date.now() > end) throw new Error(`Authentication is busy. If a previous process crashed, remove ${path}.`);
-      await new Promise(resolve => setTimeout(resolve, 80));
-    }
+    operationBudget()?.signal.throwIfAborted();
+    // mkdir, owner marker and cleanup registration are synchronous: no exit gap.
+    release = acquireProcessLock(path);
+    if (release) break;
+    if (Date.now() >= end) throw new CliError('AUTH_BUSY', 'CLI authentication is busy. An active operation or an unowned legacy lock needs attention. Run mmx doctor --support; do not delete a live process lock.', { retryable: true });
+    await new Promise(resolve => setTimeout(resolve, 20));
   }
   if (!activeLocks.size) { process.on('SIGINT', onInterrupt); process.on('SIGTERM', onTerminate); }
-  activeLocks.add(path);
-  const cleanup = () => rmSync(path, { recursive: true, force: true });
-  process.once('exit', cleanup);
+  activeLocks.add(release);
+  process.once('exit', release);
   try { return await run(); } finally {
-    process.removeListener('exit', cleanup);
-    await rm(path, { recursive: true, force: true });
-    activeLocks.delete(path);
-    if (!activeLocks.size) { process.removeListener('SIGINT', onInterrupt); process.removeListener('SIGTERM', onTerminate); }
+    process.removeListener('exit', release);
+    try { release(); } finally {
+      activeLocks.delete(release);
+      if (!activeLocks.size) { process.removeListener('SIGINT', onInterrupt); process.removeListener('SIGTERM', onTerminate); }
+    }
   }
 }
 
@@ -127,7 +129,7 @@ export async function withCloud(server, run) {
     const transport = new StreamableHTTPClientTransport(new URL(server), { authProvider: provider,
       fetch: timedFetch, reconnectionOptions: { maxRetries: 0 } });
     try {
-      await client.connect(transport, { timeout: 6000 });
+      await client.connect(transport, { timeout: requestTimeout() });
       const call = async (name, args = {}) => {
         const result = await call.raw(name, args);
         const text = result.content?.filter(item => item.type === 'text').map(item => item.text).join('\n') || '';
@@ -135,10 +137,10 @@ export async function withCloud(server, run) {
         if (result.structuredContent) return result.structuredContent;
         try { return JSON.parse(text); } catch { return { text }; }
       };
-      call.raw = (name, args = {}) => client.callTool({ name, arguments: args }, undefined, { timeout: 6000 });
+      call.raw = (name, args = {}) => client.callTool({ name, arguments: args }, undefined, { timeout: requestTimeout() });
       call.listTools = async () => {
         const tools = []; let cursor;
-        do { const result = await client.listTools({ cursor }, { timeout: 6000 }); tools.push(...result.tools); cursor = result.nextCursor; } while (cursor);
+        do { const result = await client.listTools({ cursor }, { timeout: requestTimeout() }); tools.push(...result.tools); cursor = result.nextCursor; } while (cursor);
         return { tools };
       };
       return await run(call);
