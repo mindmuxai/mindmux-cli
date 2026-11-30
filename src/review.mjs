@@ -46,13 +46,14 @@ function diagnostic(root, state, status, error) {
     targetKey: state.targetKey, status, ...(error ? { error: String(error).slice(0, 500) } : {}) });
 }
 
-export async function beginReview(root, input) {
+export async function beginReview(root, input, { expectedTarget = targetKey(root), expectedGeneration, expectedRevision } = {}) {
   const policy = automation(root);
   if (policy.paused) return null;
   const session = sessionKey(input), turn = turnId(input);
   if (!session || !turn || binding(root).kind === 'unbound') return null;
   return locked(root, session, (state, save) => {
-    if (!automationMatches(root, policy.revision)) return null;
+    if (!automationMatches(root, policy.revision) || (expectedRevision !== undefined && policy.revision !== expectedRevision) || targetKey(root) !== expectedTarget
+      || (expectedGeneration !== undefined && (state.token ?? null) !== expectedGeneration)) return null;
     if (state.turnId === turn && state.targetKey === targetKey(root) && (state.automationRevision || 'initial') === policy.revision) return open(state) ? state : null;
     state = { token: randomBytes(32).toString('hex'), session, turnId: turn, targetKey: targetKey(root),
       automationRevision: policy.revision, status: 'active', expiresAt: Date.now() + lifetime, writes: [] };
@@ -68,6 +69,30 @@ export async function currentReview(root, input) {
   return locked(root, session, state => automationMatches(root, state.automationRevision || 'initial') && open(state) && state.targetKey === targetKey(root) && (!turnId(input) || state.turnId === turnId(input)) ? state : null);
 }
 
+// Capture closed as well as active generations so an asynchronous hook cannot
+// overwrite diagnostics after another turn, Stop or interruption has taken over.
+export function reviewGeneration(root, input) {
+  const session = sessionKey(input);
+  if (!session) return null;
+  const state = readJson(statePath(root, session), {});
+  return typeof state.token === 'string' ? { token: state.token, turnId: state.turnId } : null;
+}
+
+// Delivery is a short synchronous critical section, never a network wait. A busy
+// writer wins over background context; the hook can safely emit no context.
+export function withReviewDelivery(root, input, expectedGeneration, run) {
+  const session = sessionKey(input);
+  if (!session) return run();
+  mkdirSync(directory(root), { recursive: true, mode: 0o700 });
+  const release = acquireProcessLock(join(directory(root), `${session}.lock`));
+  if (!release) return {};
+  try {
+    const state = readJson(statePath(root, session), {});
+    if (expectedGeneration !== undefined && (state.token ?? null) !== expectedGeneration) return {};
+    return run();
+  } finally { release(); }
+}
+
 export function reviewSnapshot(root, input) {
   const session = sessionKey(input);
   if (!session) return null;
@@ -76,10 +101,14 @@ export function reviewSnapshot(root, input) {
     && (!turnId(input) || state.turnId === turnId(input)) ? state : null;
 }
 
-export async function stopReview(root, input) {
+export async function stopReview(root, input, { expectedTarget, expectedRevision, expectedGeneration } = {}) {
   const session = sessionKey(input), turn = turnId(input);
   if (!session || !turn) return { status: 'review-unavailable' };
   return locked(root, session, (state, save) => {
+    // Validate the captured hook generation before changing any review state.
+    if ((expectedTarget !== undefined && state.targetKey !== expectedTarget)
+      || (expectedRevision !== undefined && state.automationRevision !== expectedRevision)
+      || (expectedGeneration !== undefined && (state.token ?? null) !== expectedGeneration)) return { status: 'review-unavailable' };
     if (!automationMatches(root, state.automationRevision || 'initial') || state.turnId !== turn || state.targetKey !== targetKey(root)) return { status: 'review-unavailable' };
     if (['aborted', 'error'].includes(input.status) || input.hook_event_name === 'Interrupt') {
       state.status = 'aborted'; save(state); return { status: 'review-aborted' };

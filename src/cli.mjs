@@ -7,7 +7,7 @@ import { resolve, join, basename } from 'node:path';
 import { existsSync, rmSync, realpathSync } from 'node:fs';
 import { binding, projectRoot, preferences, mergePreferences, ignoreRuntime, readJson, writeJson, homeDir, serverUrl, DEFAULT_SERVER } from './storage.mjs';
 import { localCommand, withBrain } from './brain.mjs';
-import { withCloud, login, credentialPath } from './cloud.mjs';
+import { withCloud, withAuthLock, login, credentialPath } from './cloud.mjs';
 import { connect } from './integrations.mjs';
 import { runHook } from './hooks.mjs';
 import { recall } from './recall.mjs';
@@ -237,15 +237,18 @@ export async function main(argv = process.argv.slice(2)) {
       output(publicLoginState(flags.status === 'check' ? loginSession(server) : await startLoginSession(server, { retry: true })));
       return;
     }
-    await login(server, { open: !flags['no-open'] });
-    writeJson(join(homeDir(), 'config.json'), { server });
+    await login(server, { open: !flags['no-open'], onAuthorized: () => writeJson(join(homeDir(), 'config.json'), { server }) });
     if (flags.json) output({ signedIn: true, server });
     return;
   }
   if (command === 'logout') {
     const { pendingLogin } = await import('./login-session.mjs');
     if (pendingLogin()) throw new Error('Browser authorization is pending. Complete it or wait for it to expire before signing out.');
-    rmSync(credentialPath(selectedServer()), { force: true });
+    const server = selectedServer();
+    await withAuthLock(server, async () => {
+      if (pendingLogin()) throw new Error('Browser authorization is pending. Complete it or wait for it to expire before signing out.');
+      rmSync(credentialPath(server), { force: true });
+    });
     output({ signedOut: true, note: 'Removed this CLI’s local credentials. This does not revoke other clients or server grants.' }); return;
   }
   if (command === 'init') {

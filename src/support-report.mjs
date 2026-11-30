@@ -47,6 +47,8 @@ export function supportReport(root) {
     }
   } catch (error) { if (error.code !== 'ENOENT') report.configurationReadable = false; }
   report.locks = [];
+  const resetGate = inspectProcessLock(join(homeDir(), 'auth-reset.lock'));
+  if (resetGate.state !== 'absent') report.locks.push({ kind: 'auth-reset', ...resetGate });
   for (const [kind, dir, pattern] of [['auth', join(homeDir(), 'auth'), /^[a-f0-9]{64}\.json\.lock$/], ['review', join(runtime, 'reviews'), /^[a-f0-9]{64}\.lock$/]]) {
     try {
       for (const name of readdirSync(dir).filter(name => pattern.test(name))) report.locks.push({ kind, ...inspectProcessLock(join(dir, name)) });

@@ -5,6 +5,7 @@ import { createServer } from 'node:http';
 import { spawn } from 'node:child_process';
 import { mkdirSync } from 'node:fs';
 import { acquireProcessLock } from './process-lock.mjs';
+import { tryAuthResetGate, authBusyError } from './auth-reset-gate.mjs';
 import { operationBudget, requestTimeout } from './operation-budget.mjs';
 import { join } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -60,20 +61,26 @@ const onTerminate = () => releaseOnSignal('SIGTERM');
 // Serialize token refresh across overlapping hooks and CLI calls. Never replay a write.
 export async function withAuthLock(server, run, { waitMs = operationBudget()?.authWaitMs ?? 15000 } = {}) {
   const path = `${credentialPath(server)}.lock`;
-  mkdirSync(join(homeDir(), 'auth'), { recursive: true, mode: 0o700 });
   const end = Date.now() + waitMs;
   let release;
   for (;;) {
     operationBudget()?.signal.throwIfAborted();
-    // mkdir, owner marker and cleanup registration are synchronous: no exit gap.
-    release = acquireProcessLock(path);
+    const releaseGate = tryAuthResetGate();
+    if (releaseGate) {
+      try {
+        mkdirSync(join(homeDir(), 'auth'), { recursive: true, mode: 0o700 });
+        release = acquireProcessLock(path);
+        if (release) {
+          if (!activeLocks.size) { process.on('SIGINT', onInterrupt); process.on('SIGTERM', onTerminate); }
+          activeLocks.add(release);
+          process.once('exit', release);
+        }
+      } finally { releaseGate(); }
+    }
     if (release) break;
-    if (Date.now() >= end) throw new CliError('AUTH_BUSY', 'CLI authentication is busy. An active operation or an unowned legacy lock needs attention. Run mmx doctor --support; do not delete a live process lock.', { retryable: true });
+    if (Date.now() >= end) throw authBusyError();
     await new Promise(resolve => setTimeout(resolve, 20));
   }
-  if (!activeLocks.size) { process.on('SIGINT', onInterrupt); process.on('SIGTERM', onTerminate); }
-  activeLocks.add(release);
-  process.once('exit', release);
   try { return await run(); } finally {
     process.removeListener('exit', release);
     try { release(); } finally {
@@ -150,7 +157,7 @@ export async function withCloud(server, run) {
 
 export const listCloudTools = server => withCloud(server, call => call.listTools());
 
-export async function login(server, { open = true, output = console.error, onAuthorization } = {}) {
+export async function login(server, { open = true, output = console.error, onAuthorization, onAuthorized } = {}) {
   server = serverUrl(server);
   return withAuthLock(server, async () => {
     let provider, resolveCode, rejectCode;
@@ -195,6 +202,7 @@ export async function login(server, { open = true, output = console.error, onAut
       }
       provider.staging = false;
       provider.save();
+      await onAuthorized?.();
       output('MindMux CLI is signed in.');
     } finally { clearTimeout(timer); await new Promise(resolve => callbackServer.close(resolve)); }
   });

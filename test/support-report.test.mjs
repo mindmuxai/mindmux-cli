@@ -27,3 +27,13 @@ test('support report is offline, read-only and excludes identity, paths, arbitra
   assert.equal(existsSync(lock), true, 'diagnostics must not acquire or remove locks');
   assert.throws(() => invoke('--online'), /local and read-only/);
 });
+
+test('support report distinguishes an auth reset gate without trying to acquire it', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'mmx-reset-support-')), root = join(dir, 'project'); mkdirSync(root);
+  const previous = process.env.MINDMUX_HOME; process.env.MINDMUX_HOME = join(dir, 'home');
+  mkdirSync(join(process.env.MINDMUX_HOME, 'auth-reset.lock'), { recursive: true });
+  t.after(() => { if (previous === undefined) delete process.env.MINDMUX_HOME; else process.env.MINDMUX_HOME = previous; rmSync(dir, { recursive: true, force: true }); });
+  const report = JSON.parse(execFileSync(process.execPath, [bin, '--project', root, 'doctor', '--support'], { env: process.env, encoding: 'utf8' }));
+  assert.deepEqual(report.locks.map(item => ({ kind: item.kind, state: item.state })), [{ kind: 'auth-reset', state: 'unowned' }]);
+  assert.equal(existsSync(join(process.env.MINDMUX_HOME, 'auth-reset.lock')), true);
+});

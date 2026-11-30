@@ -237,3 +237,13 @@ test('upgrade confirmation bounds the project list and cancellation never instal
   assert.equal(result.status, 'cancelled');
   assert.deepEqual(calls, []);
 });
+
+test('support diagnostics never check the registry or write notifier output in a real TTY', async () => {
+  let checks = 0, output = '';
+  for (const argv of [['doctor', '--support'], ['--project', '/tmp/fixture', 'doctor', '--support'], ['doctor', '--support=false']]) {
+    await notifyUpdate({ argv, stdin: { isTTY: true }, stderr: { isTTY: true, write: value => { output += value; } }, env: {},
+      check: async () => { checks++; return release; } });
+  }
+  assert.equal(checks, 0);
+  assert.equal(output, '');
+});

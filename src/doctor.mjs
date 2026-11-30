@@ -59,6 +59,14 @@ export async function diagnose(root, flags = {}, dependencies = {}) {
     if (lock.state !== 'absent') checks.push({ state: 'warning', message: `CLI authentication lock: ${lock.state}.`,
       next: lock.state === 'dead' ? 'The next CLI Cloud operation will reclaim the dead owner lock.' : 'Finish active CLI operations. Unowned legacy locks require inspection; never delete a live lock.' });
   }
+  {
+    const { homeDir } = await import('./storage.mjs');
+    const { join } = await import('node:path');
+    const { inspectProcessLock } = await import('./support-report.mjs');
+    const gate = inspectProcessLock(join(homeDir(), 'auth-reset.lock'));
+    if (gate.state !== 'absent') checks.push({ state: 'warning', message: `CLI authentication reset gate: ${gate.state}.`,
+      next: 'Finish active cleanup. Dead owners are recovered on the next operation; unowned locks require inspection.' });
+  }
   const warnings = [...legacyWarnings(root), ...report.integrations.filter(i => i.existingBrainMdHook).map(i => `${i.agent}: an existing brain.md hook may deliver duplicate context.`)];
   for (const message of warnings) checks.push({ state: 'warning', message, next: 'Review the existing integration before migrating it with mmx setup --migrate.' });
   let repair;
