@@ -147,7 +147,7 @@ test('pause suppresses every host event, clears pending contexts, and resume doe
   await hook(f, 'cursor', 'prompt');
   const context = (await hook(f, 'codex', 'prompt')).hookSpecificOutput.additionalContext;
   const oldToken = context.match(/--review-token ([a-f0-9]{64})/)[1];
-  assert.equal((await hook(f, 'codex', 'stop')).decision, 'block');
+  assert.deepEqual(await hook(f, 'codex', 'stop'), {});
   const paused = await run(f, ['pause']);
   assert.equal(paused.code, 0); assert.match(paused.stdout, /mmx resume/);
   assert.equal(existsSync(join(f.root, '.mindmux/cli/sessions')), false);
@@ -190,8 +190,7 @@ for (const agent of ['claude-code', 'cursor']) {
     assert.deepEqual(await hook(f, agent, 'stop'), {});
     await hook(f, agent, 'session-start', { source: 'compact' });
     assert.deepEqual(await hook(f, agent, 'stop'), {});
-    const expectReview = result => agent === 'claude-code'
-      ? assert.equal(result.decision, 'block') : assert.match(result.followup_message, /MindMux memory check/);
+    const expectReview = result => assert.deepEqual(result, {});
     await hook(f, agent, 'prompt', { turn_id: 'new-turn' });
     // Session restoration retains an active check but never rearms a completed one.
     await hook(f, agent, 'session-start', { source: 'compact' });

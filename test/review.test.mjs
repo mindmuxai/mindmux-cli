@@ -47,7 +47,8 @@ test('saved requires this turn’s successful write, validates versions and inva
   await cli(f, ['brain', 'update', old.id, '--review-token', key, '--expected-version', old.version, '--summary', '补充链接'], '报告导出为 Markdown，并保留来源链接。');
   await review(f, key, 'saved');
   await cli(f, ['brain', 'append', old.id, '--review-token', key, '--summary', '验证完成']);
-  assert.equal((await hook(f, 'stop')).decision, 'block');
+  const compact = await hook(f, 'session-start', { session_id: 'session', source: 'compact' });
+  assert.doesNotMatch(compact.hookSpecificOutput.additionalContext, /already has a registered review/);
   await review(f, key, 'saved');
   assert.deepEqual(await hook(f, 'stop'), {});
   assert.equal(latest(f).status, 'review-completed');
@@ -66,9 +67,9 @@ test('external changes and failed writes cannot be reported as successful persis
   assert.match(await review(f, key, 'saved', [], true), /operation failed/);
   assert.match(await review(f, key, 'no-changes', [], true), /operation failed/);
   assert.equal((await review(f, key, 'deferred')).reviewed, false);
-  assert.equal((await hook(f, 'stop')).decision, 'block');
+  assert.deepEqual(await hook(f, 'stop'), {});
   assert.deepEqual(await hook(f, 'stop', { ...input(), stop_hook_active: true }), {});
-  assert.equal(latest(f).status, 'recovery-exhausted');
+  assert.equal(latest(f).status, 'review-deferred');
 });
 
 test('turn/session/Brain isolation, expiry and interruptions reject stale registrations before writes', async t => {
@@ -78,7 +79,6 @@ test('turn/session/Brain isolation, expiry and interruptions reject stale regist
   assert.match(await review(f, first, 'no-changes', [], true), /stale/);
   const other = await token(f, input('one', 'other-session'));
   await review(f, other, 'no-changes');
-  assert.equal((await hook(f, 'stop', input('two'))).decision, 'block');
   const compact = await hook(f, 'session-start', { session_id: 'session', source: 'compact' });
   assert.ok(compact.hookSpecificOutput.additionalContext.includes(next));
   await hook(f, 'interrupt', input('two'));
@@ -137,23 +137,23 @@ test('concurrent writes and Stop serialize per session without losing proofs or 
   await ready;
   const stopping = stopReview(f.root, input());
   release(); await writing;
-  assert.equal((await stopping).status, 'review-requested');
-  assert.equal((await stopReview(f.root, input())).status, 'recovery-exhausted');
+  assert.equal((await stopping).status, 'review-missed');
+  assert.equal((await stopReview(f.root, input())).status, 'review-missed');
   const sessionFile = join(f.root, '.mindmux/cli/reviews', `${state.session}.json`);
   assert.equal(JSON.parse(readFileSync(sessionFile)).writes.length, 1);
 });
 
-test('missing identifiers fail open explicitly and recovery preserves substantive final output', async t => {
+test('missing identifiers and missing reviews never block substantive final output', async t => {
   const f = fixture(t); await cli(f, ['init', '--local']);
   assert.deepEqual(await hook(f, 'stop', { session_id: 'session' }), {});
   assert.equal(latest(f).status, 'review-unavailable');
   await token(f);
   const result = await hook(f, 'stop');
-  assert.match(result.reason, /Never return an empty final answer/);
-  assert.doesNotMatch(result.reason, /finish silently|without additional user-facing text/);
+  assert.deepEqual(result, {});
+  assert.equal(latest(f).status, 'review-missed');
   await hook(f, 'stop', { ...input(), stop_hook_active: true });
   const status = await cli(f, ['status', '--json']);
-  assert.ok(status.receipts.some(item => item.status === 'recovery-exhausted'));
+  assert.ok(status.receipts.some(item => item.status === 'review-missed'));
   const doctor = await cli(f, ['doctor', '--json']);
-  assert.ok(doctor.checks.some(item => /recovery-exhausted/.test(item.message)));
+  assert.ok(doctor.checks.some(item => /review-missed/.test(item.message)));
 });

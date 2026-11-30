@@ -152,14 +152,14 @@ test('Cursor prompt retrieval is delivered once at preToolUse and raw prompts ar
   assert.ok(doctor.receipts.some(receipt => receipt.status === 'emitted'));
 });
 
-test('Claude prompt injection and bounded stop review use host-specific schemas', async t => {
+test('Claude prompt injection uses host-specific schemas and Stop never forces a continuation', async t => {
   const f = fixture(t); await cli(f, ['init', '--local']); await seed(f);
   const input = JSON.stringify({ session_id: 's1', prompt: '认证' });
   const result = await cli(f, ['hook', 'prompt', '--agent', 'claude-code'], input);
   assert.equal(result.hookSpecificOutput.hookEventName, 'UserPromptSubmit');
   assert.match(result.hookSpecificOutput.additionalContext, /OAuth/);
   const first = await cli(f, ['hook', 'stop', '--agent', 'claude-code'], input);
-  assert.equal(first.decision, 'block');
+  assert.deepEqual(first, {});
   assert.deepEqual(await cli(f, ['hook', 'stop', '--agent', 'claude-code'], input), {});
   assert.deepEqual(await cli(f, ['hook', 'stop', '--agent', 'cursor'], JSON.stringify({ loop_count: 1 })), {});
 });
@@ -371,7 +371,7 @@ test('OAuth performs discovery, dynamic registration, state validation and PKCE 
   assert.equal(stored.verifier, undefined);
 });
 
-test('Codex hooks inject context, bound Stop review across continuations, and reset on the next real prompt', async t => {
+test('Codex hooks inject context and record missed reviews without forcing continuations', async t => {
   const f = fixture(t); await cli(f, ['init', '--local']); await seed(f);
   const invoke = (event, input) => cli(f, ['hook', event, '--agent', 'codex'], JSON.stringify(input));
   const input = { session_id: 'codex-session', turn_id: 'turn-one', prompt: '认证 SECRET_CODEX_PROMPT' };
@@ -382,14 +382,13 @@ test('Codex hooks inject context, bound Stop review across continuations, and re
   assert.match(prompt.hookSpecificOutput.additionalContext, /OAuth/);
   const receipt = JSON.parse(readFileSync(join(f.project, '.mindmux/cli/last-codex-prompt.json')));
   assert.equal(receipt.status, 'emitted');
-  const stop = await invoke('stop', input); assert.equal(stop.decision, 'block');
-  assert.deepEqual(await invoke('prompt', { ...input, prompt: stop.reason }), {});
+  const stop = await invoke('stop', input); assert.deepEqual(stop, {});
   assert.deepEqual(await invoke('stop', { ...input, stop_hook_active: true }), {});
   assert.deepEqual(await invoke('stop', input), {});
   await invoke('session-start', { ...input, source: 'compact' });
   assert.deepEqual(await invoke('stop', input), {});
   await invoke('prompt', { ...input, turn_id: 'turn-two', prompt: '新的认证要求' });
-  assert.equal((await invoke('stop', { ...input, turn_id: 'turn-two' })).decision, 'block');
+  assert.deepEqual(await invoke('stop', { ...input, turn_id: 'turn-two' }), {});
   assert.deepEqual(await invoke('stop', { ...input, session_id: 'aborted', status: 'aborted' }), {});
   for (const file of readdirSync(join(f.project, '.mindmux/cli/sessions'))) assert.doesNotMatch(readFileSync(join(f.project, '.mindmux/cli/sessions', file), 'utf8'), /SECRET_CODEX_PROMPT/);
   writeFileSync(join(f.project, '.mindmux/preferences.json'), '{invalid');

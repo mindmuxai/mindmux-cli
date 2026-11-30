@@ -1,3 +1,4 @@
+import { removeStaleProcessLock } from './process-lock.mjs';
 import { removeStaleLoginLaunchLock } from './login-lock.mjs';
 import { pendingLogin } from './login-session.mjs';
 import { existsSync, lstatSync, readFileSync, readdirSync, mkdirSync, rmSync, rmdirSync, realpathSync } from 'node:fs';
@@ -94,6 +95,7 @@ export async function clean(root, flags = {}, dependencies = {}) {
     if (existsSync(auth)) {
       for (const name of readdirSync(auth)) {
         if (/^login-[a-f0-9]{64}\.json\.launch\.lock$/.test(name)) removeStaleLoginLaunchLock(join(auth, name));
+        else if (/^[a-f0-9]{64}\.json\.lock$/.test(name)) removeStaleProcessLock(join(auth, name));
       }
       if (readdirSync(auth).some(name => name.endsWith('.lock'))) throw new Error('CLI authentication is busy. Stop active agents or finish login before running clean.');
     }

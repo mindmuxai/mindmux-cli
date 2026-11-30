@@ -1,7 +1,8 @@
 import { CliError } from './errors.mjs';
 import { automation, automationMatches } from './automation.mjs';
 import { createHash, randomBytes } from 'node:crypto';
-import { mkdirSync, rmdirSync } from 'node:fs';
+import { mkdirSync } from 'node:fs';
+import { acquireProcessLock } from './process-lock.mjs';
 import { join } from 'node:path';
 import { binding, preferences, readJson, writeJson } from './storage.mjs';
 import { withBrain } from './brain.mjs';
@@ -14,21 +15,20 @@ const lifetime = 24 * 60 * 60 * 1000;
 const open = state => ['active', 'recovering'].includes(state.status) && state.expiresAt > Date.now();
 
 // One lock protects the active turn, writes, receipts and Stop for this session.
-// Never remove another process's lock, including after a crash: fail open in hooks.
+// Recover only proven dead owners; preserve live and unowned legacy locks.
 async function locked(root, session, run) {
   const dir = directory(root), lock = join(dir, `${session}.lock`);
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const deadline = Date.now() + 1500;
+  let release;
   for (;;) {
-    try { mkdirSync(lock); break; }
-    catch (error) {
-      if (error.code !== 'EEXIST') throw error;
-      if (Date.now() >= deadline) throw new Error('Memory review is busy; retry after the active operation finishes.');
-      await new Promise(resolve => setTimeout(resolve, 20));
-    }
+    release = acquireProcessLock(lock);
+    if (release) break;
+    if (Date.now() >= deadline) throw new Error('Memory review is busy; retry after the active operation finishes.');
+    await new Promise(resolve => setTimeout(resolve, 20));
   }
   try { return await run(readJson(statePath(root, session), {}), state => writeJson(statePath(root, session), state)); }
-  finally { rmdirSync(lock); }
+  finally { release(); }
 }
 const sessionKey = input => typeof input.session_id === 'string' && input.session_id.trim() ? hash(input.session_id) : null;
 const turnId = input => typeof input.turn_id === 'string' && input.turn_id.trim() ? input.turn_id : null;
@@ -68,6 +68,14 @@ export async function currentReview(root, input) {
   return locked(root, session, state => automationMatches(root, state.automationRevision || 'initial') && open(state) && state.targetKey === targetKey(root) && (!turnId(input) || state.turnId === turnId(input)) ? state : null);
 }
 
+export function reviewSnapshot(root, input) {
+  const session = sessionKey(input);
+  if (!session) return null;
+  const state = readJson(statePath(root, session), {});
+  return automationMatches(root, state.automationRevision || 'initial') && open(state) && state.targetKey === targetKey(root)
+    && (!turnId(input) || state.turnId === turnId(input)) ? state : null;
+}
+
 export async function stopReview(root, input) {
   const session = sessionKey(input), turn = turnId(input);
   if (!session || !turn) return { status: 'review-unavailable' };
@@ -77,17 +85,20 @@ export async function stopReview(root, input) {
       state.status = 'aborted'; save(state); return { status: 'review-aborted' };
     }
     if (state.status === 'completed') return { status: 'review-completed' };
+    if (state.status === 'deferred') return { status: 'review-deferred' };
+    if (state.status === 'missed') return { status: 'review-missed' };
     if (!open(state)) return { status: state.status === 'failed' ? 'recovery-exhausted' : 'review-expired' };
     if (state.receipt) {
       state.status = 'completed'; save(state);
       return { status: 'review-completed', outcome: state.receipt.outcome };
     }
-    if (state.status === 'recovering' || input.stop_hook_active) {
-      state.status = 'failed'; save(state);
-      return { status: 'recovery-exhausted', error: state.error || 'No completed memory review after one recovery attempt.' };
+    // Memory is auxiliary: record incomplete work without forcing a model turn.
+    if (state.deferred) {
+      state.status = 'deferred'; save(state);
+      return { status: 'review-deferred', outcome: 'deferred' };
     }
-    state.status = 'recovering'; save(state);
-    return { status: 'review-requested', state };
+    state.status = 'missed'; save(state);
+    return { status: 'review-missed' };
   });
 }
 
@@ -116,6 +127,7 @@ export async function reviewedWrite(root, token, brain, resource, run) {
       active(root, state, token);
       state.writes = [...state.writes.filter(item => item.kind !== resource.kind || item.id !== resource.id), verified];
       delete state.receipt;
+      delete state.deferred;
       state.failures = (state.failures || []).filter(item => item.kind !== resource.kind || item.id !== resource.id);
       if (state.failures.length) state.error = state.failures[0].error;
       else delete state.error;
@@ -143,9 +155,9 @@ export async function finishReview(root, { token, outcome, reason, id }) {
     active(root, state, token);
     try {
       if (outcome === 'deferred') {
-        delete state.receipt; state.error = receipt.reason; save(state);
-        diagnostic(root, state, 'review-failed', receipt.reason);
-        return { reviewed: false, outcome, retryable: true };
+        delete state.receipt; state.error = receipt.reason; state.deferred = receipt; save(state);
+        diagnostic(root, state, 'review-deferred', receipt.reason);
+        return { reviewed: false, deferred: true, outcome, retryable: true };
       }
       if (state.error) throw new Error('A Brain operation failed. Retry it successfully, or report deferred; do not claim successful review.');
       if (outcome === 'saved' && !state.writes.length) throw new Error('No verified write in this turn. Pass --review-token to the actual Brain mutation first.');
@@ -160,7 +172,7 @@ export async function finishReview(root, { token, outcome, reason, id }) {
           }
         });
       }
-      active(root, state, token); state.receipt = receipt; save(state);
+      active(root, state, token); state.receipt = receipt; delete state.deferred; save(state);
       diagnostic(root, state, 'review-registered');
       return { reviewed: true, outcome };
     } catch (error) {
