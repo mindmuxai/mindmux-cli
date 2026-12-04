@@ -99,6 +99,44 @@ test('standalone native handoff is optional, cannot recurse and does not save a 
   await create(f, undefined, 'direct-rule');
   assert.equal((await cli(f, ['brain', 'list'])).pages.length, 1);
 });
+
+test('a handed-off worker token is required on mutations to register a verified save', async t => {
+  const f = fixture(t); await cli(f, ['init', '--local']);
+  const grant = await cli(f, ['brain', 'review', '--outcome', 'delegated', '--reason', '用户确认独立知识维护']);
+  const page = await create(f, undefined, 'worker-rule');
+  assert.match((await review(f, grant.reviewToken, 'saved', true)).error, /No verified write/);
+  // Follow the Skill's worker path: carry the handed-off token on the mutation.
+  await cli(f, ['brain', 'update', page.id, '--expected-version', page.version, '--summary', '子 Agent 使用独立凭据更新', '--review-token', grant.reviewToken], '用户已确认的规则，已由独立维护凭据完成更新。');
+  assert.equal((await review(f, grant.reviewToken, 'saved')).reviewed, true);
+  assert.equal((await cli(f, ['status'])).maintenance[0].status, 'saved');
+});
+
+test('a parent with verified writes continues direct maintenance instead of delegating', async t => {
+  const f = fixture(t); await cli(f, ['init', '--local']);
+  const parent = await parentToken(f);
+  const page = await create(f, parent, 'parent-rule');
+  assert.equal((await review(f, parent, 'delegated', true)).code, 'INVALID_ARGUMENT');
+  assert.deepEqual((await cli(f, ['status'])).maintenance, []);
+  await cli(f, ['brain', 'update', page.id, '--expected-version', page.version, '--summary', '主 Agent 继续维护', '--review-token', parent], '用户已确认的规则，由主 Agent 在原凭据下继续维护。');
+  assert.equal((await review(f, parent, 'saved')).reviewed, true);
+  assert.deepEqual(await hook(f, 'stop'), {});
+});
+
+test('a parent with a failed write retries directly and cannot delegate after recovery', async t => {
+  const f = fixture(t); await cli(f, ['init', '--local']);
+  const page = await create(f, undefined, 'failed-parent-rule');
+  const parent = await parentToken(f);
+  const failed = await cli(f, ['brain', 'update', page.id, '--expected-version', 'stale', '--summary', '旧版本写入', '--review-token', parent], 'must not overwrite', true);
+  assert.equal(failed.code, 'VERSION_CONFLICT');
+  assert.equal((await review(f, parent, 'delegated', true)).code, 'INVALID_ARGUMENT');
+  const current = await cli(f, ['brain', 'read', page.id]);
+  assert.equal(current.version, page.version);
+  await cli(f, ['brain', 'update', page.id, '--expected-version', current.version, '--summary', '读取当前版本后直接恢复', '--review-token', parent], '用户已确认的规则，由主 Agent 按读取版本恢复维护。');
+  assert.equal((await review(f, parent, 'delegated', true)).code, 'INVALID_ARGUMENT');
+  assert.deepEqual((await cli(f, ['status'])).maintenance, []);
+  assert.equal((await review(f, parent, 'saved')).reviewed, true);
+});
+
 test('pause, binding changes, expiry and parent interruption invalidate delegated tokens', async t => {
   for (const action of ['pause', 'binding', 'expiry', 'interrupt']) {
     const f = fixture(t); await cli(f, ['init', '--local']); const parent = await parentToken(f);
