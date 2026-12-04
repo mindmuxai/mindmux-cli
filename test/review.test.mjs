@@ -62,7 +62,7 @@ test('external changes and failed writes cannot be reported as successful persis
   const page = await create(f, key);
   await cli(f, ['brain', 'append', page.id, '--summary', '另一个会话的更新']);
   assert.match(await review(f, key, 'saved', [], true), /changed after write verification/);
-  assert.match(await cli(f, ['brain', 'update', page.id, '--review-token', key, '--expected-version', page.version, '--summary', '冲突'], '冲突正文', true), /Write failed/);
+  assert.match(await cli(f, ['brain', 'update', page.id, '--review-token', key, '--expected-version', page.version, '--summary', '冲突'], '冲突正文', true), /Write was rejected before mutation: Version conflict/);
   await create(f, key, 'another-successful-page');
   assert.match(await review(f, key, 'saved', [], true), /operation failed/);
   assert.match(await review(f, key, 'no-changes', [], true), /operation failed/);

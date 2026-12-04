@@ -7,9 +7,9 @@ import { credentialPath } from './cloud.mjs';
 import { inspectIntegrations } from './integrations.mjs';
 import { alive } from './process-lock.mjs';
 
-const agents = new Set(['codex', 'claude-code', 'cursor']);
+const agents = new Set(['codex', 'claude-code', 'cursor', 'native-subagent']);
 const events = new Set(['session-start', 'prompt', 'stop', 'interrupt', 'review', 'pre-tool']);
-const statuses = new Set(['emitted', 'retrieved', 'timeout', 'error', 'review-missed', 'review-deferred', 'review-unverified', 'review-registered', 'review-completed', 'review-failed', 'review-unavailable', 'review-expired', 'review-aborted', 'review-requested', 'recovery-exhausted']);
+const statuses = new Set(['emitted', 'retrieved', 'timeout', 'error', 'review-missed', 'review-delegated', 'review-deferred', 'review-unverified', 'review-registered', 'review-completed', 'review-failed', 'review-unavailable', 'review-expired', 'review-aborted', 'review-requested', 'recovery-exhausted']);
 export function inspectProcessLock(path) {
   try {
     const stat = lstatSync(path);

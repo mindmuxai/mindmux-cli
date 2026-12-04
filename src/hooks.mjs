@@ -24,10 +24,10 @@ const MIN_KNOWLEDGE_BYTES = 256;
 
 function reviewInstructions(state, compact = false) {
   const receipt = state.receipt ? 'MindMux: this turn already has a registered review; repeat it only after new knowledge or another Brain write.\n' : '';
-  if (compact) return `${receipt}MindMux memory review: BEFORE your final answer, check for uncaptured confirmed durable knowledge. Use only the explicitly bound mindmux_brain tool if available, with reviewToken=${state.token} on mutations. Register with operation=review, reviewToken=${state.token}, outcome=saved|no-changes|already-covered|deferred, reason in the user's language, and id for already-covered. saved requires actual verified writes; deferred must not claim success. If the bound tool is unavailable, continue the user's task without Brain operations or a fabricated review. Do not shorten paths or guess another Brain. Memory failures must not prevent the answer.`;
+  if (compact) return `${receipt}MindMux memory review: BEFORE your final answer, check for uncaptured confirmed durable knowledge. Use only the explicitly bound mindmux_brain tool if available, with reviewToken=${state.token} on mutations. Register with operation=review, reviewToken=${state.token}, outcome=saved|no-changes|already-covered|deferred|delegated, reason in the user's language, and id for already-covered. saved requires actual verified writes; deferred must not claim success. If the bound tool is unavailable, continue the user's task without Brain operations or a fabricated review. Do not shorten paths or guess another Brain. Memory failures must not prevent the answer.`;
   return `${receipt}MindMux memory review: BEFORE your final answer, check for uncaptured confirmed durable knowledge. Do not store guesses or routine progress. Use the bound Brain and pass --review-token ${state.token} (MCP: reviewToken) on mutations. saved requires actual verified writes; raw Cloud writes do not provide this evidence.
-Using the exact CLI command prefix shown above, run this command suffix: brain review --review-token ${state.token} --outcome <saved|no-changes|already-covered|deferred> --reason "short factual reason in the user's language" [--id existing-page]. already-covered requires an existing Page id. no-changes needs no write. If persistence fails, use deferred and do not claim success.
-MCP equivalent: mindmux_brain operation=review, reviewToken=${state.token}, outcome, reason, and id for already-covered. Review is local metadata, not a Brain Page. Give one substantive final answer to the user's task; never replace it with a memory-check report. Memory failures must not prevent the answer.`;
+Using the exact CLI command prefix shown above, run this command suffix: brain review --review-token ${state.token} --outcome <saved|no-changes|already-covered|deferred|delegated> --reason "short factual reason in the user's language" [--id existing-page]. already-covered requires an existing Page id. no-changes needs no write. If persistence fails, use deferred and do not claim success.
+MCP equivalent: mindmux_brain operation=review, reviewToken=${state.token}, outcome, reason, and id for already-covered. For optional native delegation, outcome delegated returns a separate 15-minute worker reviewToken; give that new token to the worker, not this turn token. Pending is not saved. Review is local metadata, not a Brain Page. Give one substantive final answer to the user's task; never replace it with a memory-check report. Memory failures must not prevent the answer.`;
 }
 
 function captureScope(root, agent, input, revision) {
@@ -118,7 +118,7 @@ async function codexHook(root, event, input, scope) {
   return deliverCurrent(root, 'codex', event, input, scope, fresh => {
     const context = hookContext(root, result.context, fresh.state);
     writeJson(statePath(root, 'codex', input), { targetKey: scope.target, ...result, recalledAt: Date.now() });
-    recordScoped(root, 'codex', event, scope, { status: 'emitted', pageIds: result.pageIds, retrievedPageIds: result.retrievedPageIds || [], indexCount: result.count, indexSource: result.indexSource,
+    recordScoped(root, 'codex', event, scope, { status: 'emitted', pageIds: result.pageIds, retrievedPageIds: result.retrievedPageIds || [], indexCount: result.count, indexSource: result.indexSource, ...(result.partial ? { partial: true, warnings: result.warnings } : {}),
       bytes: Buffer.byteLength(context), review: fresh.state ? fresh.state.receipt ? 'registered' : 'pending' : 'unavailable', note: 'Returned to host; model usage is not observable.' });
     return contextOutput(event, context);
   });
@@ -169,11 +169,11 @@ async function handleHookActive(root, agent, event, input, scope) {
   }
   if (!freshScope(root, agent, event, input, scope)) return {};
   if (agent === 'claude-code') result.context = hookContext(root, result.context);
-  state = { targetKey: key, context: result.context, pageIds: result.pageIds, retrievedPageIds: result.retrievedPageIds || [], indexCount: result.count, indexSource: result.indexSource, recalledAt: Date.now(), stopped, turnActive,
+  state = { targetKey: key, context: result.context, pageIds: result.pageIds, retrievedPageIds: result.retrievedPageIds || [], indexCount: result.count, indexSource: result.indexSource, ...(result.partial ? { partial: true, warnings: result.warnings } : {}), recalledAt: Date.now(), stopped, turnActive,
     delivered: agent !== 'cursor' || event === 'session-start' };
   writeJson(path, state);
   recordScoped(root, agent, event, scope, { status: state.delivered ? 'emitted' : 'retrieved', pageIds: result.pageIds,
-    indexCount: result.count, indexSource: result.indexSource, bytes: Buffer.byteLength(result.context), note: state.delivered ? 'Returned to host; model usage is not observable.' : 'Awaiting Cursor preToolUse; tool-free turns receive startup context only.' });
+    indexCount: result.count, indexSource: result.indexSource, ...(result.partial ? { partial: true, warnings: result.warnings } : {}), bytes: Buffer.byteLength(result.context), note: state.delivered ? 'Returned to host; model usage is not observable.' : 'Awaiting Cursor preToolUse; tool-free turns receive startup context only.' });
   if (agent === 'cursor' && event === 'prompt') return { continue: true };
   return outputContext(result.context, event === 'session-start' ? 'SessionStart' : 'UserPromptSubmit');
 }

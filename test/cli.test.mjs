@@ -191,6 +191,7 @@ test('Cloud uses real SDK transport, validates binding, preserves expectedVersio
   let failCreate = false;
   let indexAvailable = false;
   let cloudPageVersion = 3;
+  let cloudPageBody = 'OAuth with PKCE';
   let loseWriteReadback = false;
   const server = createServer(async (req, res) => {
     if (req.headers.authorization !== 'Bearer test-access') { res.writeHead(401).end(); return; }
@@ -206,7 +207,7 @@ test('Cloud uses real SDK transport, validates binding, preserves expectedVersio
       register('reindex_brain', { brainId: z.string() }, () => ({ generated: true, body: '# Brain Index' }));
     }
     register('list_pages', { brainId: z.string() }, () => ({ pages: [{ id: 'cloud-auth', title: 'OAuth auth', status: 'active', version: 3, summary: 'OAuth' }] }));
-    register('read_page', { brainId: z.string(), id: z.string() }, () => ({ version: cloudPageVersion, page: { compiledTruth: 'OAuth with PKCE' } }));
+    register('read_page', { brainId: z.string(), id: z.string() }, () => ({ version: cloudPageVersion, page: { compiledTruth: cloudPageBody } }));
     register('search_pages', { brainId: z.string(), query: z.string(), maxResults: z.number().optional() }, () => ({ pages: [] }));
     register('create_project', { workspaceId: z.string(), name: z.string(), description: z.string().optional() }, () => {
       if (failCreate) throw new Error('simulated lost creation response');
@@ -220,7 +221,7 @@ test('Cloud uses real SDK transport, validates binding, preserves expectedVersio
       return cloudRoot;
     });
     register('update_compiled_truth', { brainId: z.string(), id: z.string(), compiledTruth: z.string(), expectedVersion: z.number(), changeKind: z.enum(['correction', 'substantive']), timelineEntry: z.object({ kind: z.string(), summary: z.string(), source: z.string() }).optional() }, args => {
-      if (!loseWriteReadback) cloudPageVersion = args.expectedVersion + 1;
+      if (!loseWriteReadback) { cloudPageVersion = args.expectedVersion + 1; cloudPageBody = args.compiledTruth; }
       return { version: args.expectedVersion + 1 };
     });
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });

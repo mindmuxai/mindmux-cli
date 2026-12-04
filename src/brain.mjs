@@ -8,6 +8,7 @@ import { existsSync, mkdirSync, rmSync } from 'node:fs';
 import { requireBinding } from './storage.mjs';
 import { withCloud } from './cloud.mjs';
 import { pageSummary, renderIndex } from './brain-index.mjs';
+import { targetKey, assertBrainTarget } from './target-key.mjs';
 
 const require = createRequire(import.meta.url);
 export const brainPackage = dirname(require.resolve('@mindmux/brain-md/package.json'));
@@ -35,10 +36,14 @@ function localMutation(root, run) {
 
 export async function withBrain(root, run) {
   const target = requireBinding(root);
+  const bindingKey = targetKey(root);
+  const checkTarget = () => assertBrainTarget(root, { target, bindingKey });
   if (target.kind === 'cloud') return withCloud(target.server, async call => {
+    checkTarget();
     const resolved = await call('resolve_brain', { brainId: target.brainId });
+    checkTarget();
     if (resolved.status !== 'resolved') throw new Error('Bound Cloud Brain is unavailable. Rebind explicitly; no local fallback was used.');
-    const invoke = (name, args = {}) => call(name, { ...args, brainId: target.brainId });
+    const invoke = (name, args = {}) => { checkTarget(); return call(name, { ...args, brainId: target.brainId }); };
     const index = async () => {
       const tools = (await call.listTools()).tools;
       if (tools.some(tool => tool.name === 'read_brain_index')) return invoke('read_brain_index');
@@ -46,7 +51,7 @@ export async function withBrain(root, run) {
       const rootPages = (await invoke('list_root_pages')).rootPages;
       return { path: 'brain/index.md', body: renderIndex(pages, rootPages), pages, rootPages, count: pages.length, source: 'page-list-compatibility' };
     };
-    return run({ target, invoke, index,
+    return run({ target, bindingKey, invoke, index,
       reindex: () => invoke('reindex_brain'),
       list: async () => (await invoke('list_pages')).pages,
       read: id => invoke('read_page', { id }),
@@ -70,6 +75,7 @@ export async function withBrain(root, run) {
   });
   if (process.cwd() !== root) throw new Error('Local adapter must run from the project root.');
   const api = await lib();
+  checkTarget();
   const normalize = doc => ({ ...doc.frontmatter, id: doc.id, version: version(doc.raw),
     compiledTruth: api.extractSection(doc.body, 'compiled_truth'), raw: doc.raw,
     summary: pageSummary(api.extractSection(doc.body, 'compiled_truth'), doc.frontmatter.title) });
@@ -83,7 +89,7 @@ export async function withBrain(root, run) {
     const pages = list(), rootPages = roots();
     return { path: join(target.directory, 'index.md'), body: renderIndex(pages, rootPages), storedIndexPresent: existsSync(join(target.directory, 'index.md')), pages: pages.map(({ raw, compiledTruth, ...p }) => p), rootPages, count: pages.length, source: 'current-pages' };
   };
-  return run({ target, list, read, index,
+  return run({ target, bindingKey, list, read, index,
     reindex: () => localMutation(root, () => {
       api.reindexBrain();
       return { ...index(), generated: true };

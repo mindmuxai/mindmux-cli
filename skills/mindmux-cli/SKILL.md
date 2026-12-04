@@ -83,6 +83,31 @@ Use `mmx brain append PAGE_ID --kind evidence --summary "Evidence" --source "Sou
 
 After creating/updating, read back the Page/root and verify the intended changes and unchanged values before claiming success. If no new durable knowledge qualifies, finish without writing.
 
+## Optional native delegation
+
+Choose direct maintenance for simple edits. For substantial, independent memory work, you may use the current host's native subagent if available and permitted. Never launch `claude -p`, `codex exec`, another model process, or recursively delegate memory maintenance. No subagent is required.
+
+Before a handoff, register a maintenance receipt:
+
+```sh
+mmx brain review --outcome delegated --reason "Confirmed decisions need multi-page maintenance" --review-token PARENT_TOKEN
+```
+
+Omit `--review-token` when no parent hook token was supplied (for example, Claude Code). This command does not start any agent. Give the native worker the **returned `reviewToken`**, exact project path/binding, confirmed conclusions and evidence sources, plus any relevant Page IDs. Never pass the parent turn token for background writes. The separate token lasts 15 minutes and survives the parent's normal Stop and subsequent turns; pause/resume, binding changes and expiry invalidate it. An explicit interruption of a linked parent turn also cancels its worker token; a standalone handoff cannot observe arbitrary host termination, so the native host remains responsible for stopping that worker. It is workflow metadata, not permission to invent knowledge or switch Brains.
+
+The worker searches/reads full current Pages, preserves unrelated and newer confirmed knowledge, writes with the returned token, and registers `saved`, `no-changes`, `already-covered` or `deferred` with that same token. It must not hand off again. Parent review `delegated` means pending work, never a successful save. Use native completion notifications or `mmx status --json`; do not block the main answer just to poll for memory completion. If no native worker is available, work directly instead of registering an unused handoff.
+
+## Failed write recovery
+
+Mutation errors can include `operationId`, a conservative `recovery` result and a `next` instruction. Inspect without replaying the write:
+
+```sh
+mmx brain recover OPERATION_ID
+# During the still-active original review, optionally add --review-token ORIGINAL_TOKEN.
+```
+
+`verified` means an acknowledged write matches its read-back version and applicable intent checks. `content-matches` means the desired content is present after a lost response, but does not prove which request wrote it; do not blindly repeat a create or Timeline append or register it as a verified save. `conflict` or `unknown` requires reading the complete resource and reconciling. Recovery never mutates Brain content. Supplying the same original review token can restore a recovered acknowledged proof; it cannot authorize a closed turn or turn someone else's operation into this turn's write. Records retain hashes rather than submitted bodies and are removed by `clean`.
+
 ## Hook review, when supplied
 
 If the current hook supplies a review token, complete its review before the final answer. Pass the actual `--review-token TOKEN` to each Brain mutation (`create`, `update`, `append`, `archive`, `update-root`), then register the result:

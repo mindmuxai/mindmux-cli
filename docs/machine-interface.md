@@ -51,3 +51,9 @@ Do not infer a specific cause by matching an English error message. Unknown upst
 `not-started` indicates the requested effect did not start at the reported validation/check point. Multi-step operations can retain an unknown outcome even when a later check failed. A failed post-write verification must not be reported as an unsaved write or as success.
 
 Hook stdout uses the host's native schema, and `mcp serve` stdout is exclusively MCP protocol. Help, version and successful `--skill` output keep their text formats. The MCP `mindmux_brain` facade carries command error JSON in its error text content; original Cloud tools retain their native MCP result format.
+
+## Delegation and recovery additions
+
+`brain review` adds outcome `delegated`. It requires a reason; a parent review token is optional only for this outcome. The result has `reviewed: false`, `saved: false`, `maintenanceStatus`, and a new `reviewToken` when pending maintenance is usable. It does not start an agent or report a saved Page. Worker completion uses the existing review outcomes and token-bearing mutations.
+
+`brain recover OPERATION_ID [--review-token TOKEN]` reads the existing target and local operation receipt, never replays a mutation, and reports `verified`, `content-matches`, `conflict`, `unknown` or `not-started`. Mutation errors add `operationId` and `recovery`; existing success payloads are preserved. Partial recall adds `partial: true` and stage/code/count warnings while retaining available current knowledge. Authentication, permission, binding and untyped upstream errors are never silently downgraded.

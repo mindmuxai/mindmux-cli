@@ -11,7 +11,8 @@ import { withCloud, withAuthLock, login, credentialPath } from './cloud.mjs';
 import { connect } from './integrations.mjs';
 import { runHook } from './hooks.mjs';
 import { recall } from './recall.mjs';
-import { reviewedWrite, finishReview } from './review.mjs';
+import { contentHash } from './write-recovery.mjs';
+import { reviewedWrite, finishReview, recoverReviewedWrite } from './review.mjs';
 
 const HELP = `mmx — project Brain operations and agent integrations (v${VERSION})
 
@@ -54,7 +55,8 @@ Brain (JSON output, automatically uses the selected local/cloud Brain):
     Cloud corrections replace content without a Timeline entry. Local updates require a summary.
   mmx brain append ID --kind evidence --summary TEXT [--source TEXT]
   mmx brain archive ID
-  mmx brain review --review-token TOKEN --outcome saved|no-changes|already-covered|deferred --reason TEXT [--id ID]
+  mmx brain recover OPERATION_ID [--review-token TOKEN]  inspect a write without replaying it
+  mmx brain review --review-token TOKEN --outcome saved|no-changes|already-covered|deferred|delegated --reason TEXT [--id ID]
     Codex hooks supply the token. Pass it to Brain mutations with --review-token TOKEN.
   cat root.md | mmx brain update-root SLUG --expected-version VERSION
     New local/cloud root: --expected-version new. Existing roots require their current version.
@@ -335,8 +337,9 @@ export async function main(argv = process.argv.slice(2)) {
     let content;
     if (['create', 'update', 'update-root'].includes(action)) content = await body();
     const result = await withBrain(root, async brain => {
-      const mutate = (resource, run) => reviewedWrite(root, flags['review-token'], brain, resource, run);
+      const mutate = (resource, run, intent = {}) => reviewedWrite(root, flags['review-token'], brain, resource, run, { operation: action, ...intent });
       switch (action) {
+        case 'recover': return recoverReviewedWrite(root, flags['review-token'], brain, rest[0]);
         case 'index': return brain.index();
         case 'reindex': return brain.reindex();
         case 'list': return { pages: (await brain.list()).map(({ raw, compiledTruth, ...page }) => page) };
@@ -347,7 +350,7 @@ export async function main(argv = process.argv.slice(2)) {
         case 'recall': return recall(brain, rest.join(' '));
         case 'create': {
           const id = need(flags.id, '--id'), title = need(flags.title, '--title'), category = need(flags.category, '--category');
-          return mutate({ kind: 'page', id }, () => brain.create({ id, title, category, status: flags.status || 'active', compiledTruth: content, creationSummary: flags.source || 'Captured through MindMux CLI' }));
+          return mutate({ kind: 'page', id }, () => brain.create({ id, title, category, status: flags.status || 'active', compiledTruth: content, creationSummary: flags.source || 'Captured through MindMux CLI' }), { bodyHash: contentHash(content), title, category, status: flags.status || 'active' });
         }
         case 'update': {
           const expected = need(flags['expected-version'], '--expected-version');
@@ -357,17 +360,17 @@ export async function main(argv = process.argv.slice(2)) {
             ? { timelineEntry: { kind: 'decision', summary: need(flags.summary, '--summary'), source: flags.source || 'MindMux CLI' } }
             : {};
           return mutate({ kind: 'page', id: need(rest[0], 'page id') }, () => brain.update({ id: rest[0], compiledTruth: content,
-            expectedVersion: brain.target.kind === 'cloud' ? cloudVersion(expected) : expected, changeKind, ...timeline }));
+            expectedVersion: brain.target.kind === 'cloud' ? cloudVersion(expected) : expected, changeKind, ...timeline }), { bodyHash: contentHash(content) });
         }
         case 'append': {
           const kind = flags.kind || 'evidence';
           return mutate({ kind: 'page', id: need(rest[0], 'page id') }, () => brain.append({ id: rest[0], entry: { kind, summary: need(flags.summary, '--summary'), source: flags.source || 'MindMux CLI' } }));
         }
-        case 'archive': return mutate({ kind: 'page', id: need(rest[0], 'page id') }, () => brain.archive(rest[0]));
+        case 'archive': return mutate({ kind: 'page', id: need(rest[0], 'page id') }, () => brain.archive(rest[0]), { status: 'archived' });
         case 'update-root': {
           const expected = need(flags['expected-version'], '--expected-version');
           return mutate({ kind: 'root', id: need(rest[0], 'root slug') }, () => brain.updateRoot({ slug: rest[0], body: content,
-            expectedVersion: brain.target.kind === 'cloud' && expected !== 'new' ? cloudVersion(expected) : expected }));
+            expectedVersion: brain.target.kind === 'cloud' && expected !== 'new' ? cloudVersion(expected) : expected }), { bodyHash: contentHash(content) });
         }
       }
     });

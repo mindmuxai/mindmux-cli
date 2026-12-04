@@ -29,11 +29,13 @@ export const BRAIN_FIELDS = {
   kind: enumeration(['decision', 'evidence', 'reversal', 'note']), query: string(),
   slug: enumeration(['background', 'architecture', 'flow', 'mindmap', 'stack', 'roadmap']),
   body: string('Complete plain Markdown content through stdin; do not JSON-escape it.'),
-  reviewToken: { ...string(), pattern: '^[a-f0-9]{64}$' }, outcome: enumeration(['saved', 'no-changes', 'already-covered', 'deferred']), reason: { ...string(), maxLength: 1000 },
+  operationId: { ...string(), pattern: '^[a-f0-9]{8}-[a-f0-9-]{27}$' },
+  reviewToken: { ...string(), pattern: '^[a-f0-9]{64}$' }, outcome: enumeration(['saved', 'no-changes', 'already-covered', 'deferred', 'delegated']), reason: { ...string(), maxLength: 1000 },
 };
 const read = (description, fields = [], required = [], positional) => ({ description, fields, required, positional, effect: 'read' });
 const write = (description, fields, required, positional, stdin = false) => ({ description, fields, required, positional, stdin, effect: 'brain-write' });
 export const BRAIN_OPERATIONS = {
+  recover: { ...read('Inspect a previous write without replaying it. An optional original reviewToken can register an acknowledged, recovered write.', ['operationId', 'reviewToken'], ['operationId'], 'operationId'), effect: 'read-and-local-receipt-write' },
   status: read('Return the selected project binding without contacting Cloud.'),
   index: read('Read the current index, summaries and root navigation.'),
   reindex: write('Regenerate the derived Brain index.', [], []),
@@ -51,8 +53,8 @@ export const BRAIN_OPERATIONS = {
   append: write('Append evidence that does not replace current knowledge.', ['id', 'kind', 'summary', 'source', 'reviewToken'], ['id', 'summary'], 'id'),
   archive: write('Archive a Page.', ['id', 'reviewToken'], ['id'], 'id'),
   'update-root': write('Replace a complete root Page; expectedVersion=new creates it.', ['slug', 'expectedVersion', 'body', 'reviewToken'], ['slug', 'expectedVersion', 'body'], 'slug', true),
-  review: { ...read('Register local Codex review metadata, not a Brain Page.', ['reviewToken', 'outcome', 'reason', 'id'], ['reviewToken', 'outcome', 'reason']), effect: 'local-write',
-    conditions: [{ if: { properties: { outcome: { const: 'already-covered' } }, required: ['outcome'] }, then: { required: ['id'] } }] },
+  review: { ...read('Register local Codex review metadata, not a Brain Page.', ['reviewToken', 'outcome', 'reason', 'id'], ['outcome', 'reason']), effect: 'local-write',
+    conditions: [{ if: { properties: { outcome: { const: 'already-covered' } }, required: ['outcome'] }, then: { required: ['id'] } }, { if: { properties: { outcome: { const: 'delegated' } }, required: ['outcome'] }, else: { required: ['reviewToken'] } }] },
 };
 export const flagName = key => ({ expectedVersion: 'expected-version', changeKind: 'change-kind', reviewToken: 'review-token' })[key] || key;
 export function brainInputSchema(operation) {
@@ -82,6 +84,7 @@ export function validateBrainArguments(operation, rest, flags) {
     if (values.changeKind === 'correction' && (values.summary !== undefined || values.source !== undefined)) throw usageError('A correction must omit --summary and --source.');
     if (values.changeKind !== 'correction' && !values.summary) throw usageError('--summary is required for substantive updates.');
   }
+  if (operation === 'review' && values.outcome !== 'delegated' && !values.reviewToken) throw usageError('--review-token is required for this review outcome.');
   if (operation === 'review' && values.outcome === 'already-covered' && !values.id) throw usageError('already-covered requires --id.');
 }
 
@@ -100,7 +103,8 @@ function brainOutputSchema(operation) {
     case 'roots': return resultObject({ rootPages }, ['rootPages']);
     case 'index': case 'reindex': return resultObject({ body: { type: 'string' }, pages, rootPages, count: { type: 'integer' }, source: { type: 'string' }, generated: { type: 'boolean' } });
     case 'recall': return resultObject({ context: { type: 'string' }, indexSource: { type: 'string' }, pageIds: strings, retrievedPageIds: strings, rootSlugs: strings, count: { type: 'integer' } }, ['context', 'pageIds', 'count']);
-    case 'review': return resultObject({ reviewed: { type: 'boolean' }, outcome: BRAIN_FIELDS.outcome, retryable: { type: 'boolean' }, deferred: { type: 'boolean' } }, ['reviewed', 'outcome']);
+    case 'recover': return resultObject({ operationId: BRAIN_FIELDS.operationId, state: enumeration(['verified', 'content-matches', 'conflict', 'unknown', 'not-started']), writeReplayed: { const: false }, version: versionValue }, ['operationId', 'state', 'writeReplayed']);
+    case 'review': return resultObject({ reviewToken: BRAIN_FIELDS.reviewToken, maintenanceStatus: enumeration(['pending', 'completed', 'unavailable']), saved: { type: 'boolean' }, reviewed: { type: 'boolean' }, outcome: BRAIN_FIELDS.outcome, retryable: { type: 'boolean' }, deferred: { type: 'boolean' } }, ['reviewed', 'outcome']);
     case 'read-root': case 'update-root': return resultObject({ ...rootPage.properties, rootPage });
     default: return resultObject({ ...page.properties, page, raw: { type: 'string' } });
   }

@@ -78,6 +78,18 @@ Raw user prompts are not persisted. Session retrieval caches under `.mindmux/cli
 
 Hook registration and migration of legacy instruction blocks are idempotent. Codex and Claude Code hooks cover compatible, enabled and trusted main sessions; child agents, disabled hooks, forced termination and host failures are not guaranteed. Disconnect removes owned entries while preserving user content, Brain data, other hooks, and skills. Malformed configuration or markers cause an error rather than being overwritten. `doctor` reports recognized duplicate brain.md integrations; use the original installer to remove older hooks or global skills when replacing them.
 
+### Optional native memory maintenance
+
+The main agent chooses direct maintenance or a native subagent when the work is substantial and independent. The CLI never starts `claude -p`, `codex exec` or another model process; no fixed delegation is required. Pass confirmed conclusions, sources, exact project binding and relevant Page IDs to a chosen worker, not guesses or an unrelated conversation.
+
+`brain review --outcome delegated --reason "..."` registers local pending maintenance and returns a separate `reviewToken`. Include the parent's `--review-token` if supplied; otherwise a standalone handoff is supported. This registration starts no worker and is not proof of saving. A native worker uses the returned token for mutations and its final `saved`, `no-changes`, `already-covered` or `deferred` review. It must not delegate recursively. The token lasts 15 minutes, survives the parent's normal Stop/new turn, and is invalidated by pause/resume, binding changes, expiry and an explicit interruption of its linked parent turn. Standalone handoffs cannot detect arbitrary host termination; native worker cancellation remains the host’s responsibility. Completed worker tokens cannot authorize later writes. `mmx status` reports maintenance separately from verified saves: all active tasks and up to five recent finished tasks. JSON includes non-secret task IDs and creation times for correlation; text output groups counts by status. These tokens are workflow metadata, never extra Cloud authorization.
+
+Codex parent Stop records `review-delegated` without a continuation; it does not call pending work saved. Existing direct writes and no-changes reviews continue to work. Native-host tool availability, permissions and execution still require actual-host verification.
+
+### Partial recall
+
+The current index is required. Optional keyword searches, individual Page reads and root reads can fail independently on recognized temporary transport/server failures; other successfully retrieved current knowledge is retained. Roots run after matched Pages, and optional requests are skipped when the remaining Hook budget is exhausted. The returned context and JSON mark partial recall and identify failed/skipped stages without persisting prompt/body diagnostics. Authentication, permission, binding and unknown legacy tool errors fail closed, even if siblings succeeded. No vector retrieval, explain command, additional model or Cloud-to-local fallback is introduced. Explicit Page reads continue to fail normally.
+
 ### Updating current knowledge
 
 Hook guidance, Cursor rules and MCP instructions require whole-Page replacement when current facts or requirements change. Read the full Page, preserve unrelated content, and remove obsolete claims from its current body. A Timeline note alone does not update knowledge.
