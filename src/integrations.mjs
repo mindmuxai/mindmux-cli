@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { readJson, writeJson, writeAtomic, ignoreRuntime, homeDir } from './storage.mjs';
 import { guardPath } from './host-config.mjs';
 import { inspectHookAvailability, requireHooksAvailable } from './hook-availability.mjs';
-import { MEMORY_POLICY } from './recall.mjs';
+import { MEMORY_POLICY } from './agent-policy.mjs';
 
 export const CLI_BIN = fileURLToPath(new URL('../bin/mmx.mjs', import.meta.url));
 export const shellQuote = value => `'${String(value).replaceAll("'", "'\\''")}'`;
@@ -33,7 +33,30 @@ export function integrationFiles(root, agent) {
 }
 export function agentGuidance(root) {
   const command = `env ${shellQuote("MINDMUX_HOME=" + homeDir())} ${shellQuote(process.execPath)} ${shellQuote(CLI_BIN)} --project ${shellQuote(root)}`;
-  return `MindMux Project Brain\n\n${MEMORY_POLICY}\n\nUse the following CLI command prefix from any working directory:\n\n\`${command}\`\n\nAt the start of every new task (including discussion), run \`<prefix> brain recall "task keywords"\` if relevant context has not arrived via a hook.\nOperations: \`brain index\` (page summaries and root navigation), \`brain reindex\` (regenerate the derived index), \`brain list\`, \`brain search "keywords"\`, \`brain read <id>\`, \`brain roots\`, \`brain read-root <slug>\`. Results are JSON.\nCapture a confirmed decision: pipe its body to \`<prefix> brain create --id <id> --title "Title" --category decision --source "user confirmed ..."\`.\nUpdate: read the complete Page first, then pipe the full replacement body to \`<prefix> brain update <id> --expected-version <version> --summary "Why it changed"\`.\nFor a Cloud correction of typos, formatting or erroneous initial content, use \`<prefix> brain update <id> --expected-version <version> --change-kind correction\` without --summary or --source. Other updates default to substantive and require --summary.\nPreserve unchanged values exactly, including code, quotes and backslashes. JSON output escapes are serialization, not literal Markdown content: decode the string before reusing it. Send body text through stdin using a quoted heredoc or a file, without adding shell/JSON escaping to the body. After creating or updating, read the page back and verify the intended changes and unchanged values before reporting success. If correction is needed, use the newly read version and record the reason.\nAppend evidence: \`<prefix> brain append <id> --kind evidence --summary "Evidence" --source "Source"\`.\nUse \`brain create --status draft\` for explicitly requested proposals; never present drafts as settled facts.\nThe CLI resolves the explicit project binding. For Cloud, do not fall back to local tools after an error. An authenticated MCP can also be used only with the same bound brainId shown by \`brain status\`.\nWhen another Brain guide documents local file commands, retain its data-format contract and route this project's operations through the binding above.\nIf unbound, ask the user to select/create a Brain; never infer a cloud Brain from a folder name.\nBefore finishing, check whether any confirmed durable knowledge remains uncaptured. If none, finish without creating a page.\n`;
+  return `MindMux Project Brain
+
+${MEMORY_POLICY}
+
+## CLI access
+Use this exact runtime prefix from any directory; replace <prefix> below with it:
+
+\`${command}\`
+
+| Need | Command suffix |
+| --- | --- |
+| Binding/pause state | \`brain status\` |
+| Missing task context | \`brain recall "task keywords"\` |
+| Directory, summaries, roots | \`brain index\`; \`brain read-root <slug>\` |
+| Find/read a Page | \`brain search "keywords"\`; \`brain read <id>\` |
+| Create confirmed knowledge | \`brain create --id <id> --title "Title" --category decision --source "Confirmed source"\` |
+| Replace current body | \`brain update <id> --expected-version <version> --summary "Why it changed"\` |
+| Cloud correction | \`brain update <id> --expected-version <version> --change-kind correction\` (omit summary/source) |
+| Independent evidence | \`brain append <id> --kind evidence --summary "Evidence" --source "Source"\` |
+| Inspect a failed write | \`brain recover <operation-id>\` (never replays it) |
+
+Results are JSON. Pipe create/update bodies through stdin from a UTF-8 file or quoted heredoc. Decode JSON strings before reuse; preserve unchanged quotes, backslashes and code rather than adding shell/JSON escapes. Use \`brain create --status draft\` only for requested proposals. Discover other parameters with \`<prefix> schema brain <operation>\`.
+Use an authenticated MCP only for the same bound brainId shown by \`brain status\`. For token-bearing reviews, use the CLI or bound mindmux_brain facade; raw Cloud tools cannot supply verified-write evidence. Another local Brain guide's file commands do not override this binding.
+`;
 }
 function definitions(root, agent, { home = homeDir(), node = process.execPath, bin = CLI_BIN } = {}) {
   root = realpathSync(root);
