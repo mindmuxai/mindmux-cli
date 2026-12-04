@@ -1,3 +1,4 @@
+import { pendingDelegations } from './review.mjs';
 import { automation } from './automation.mjs';
 import { existsSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
@@ -21,7 +22,7 @@ export async function status(root, flags = {}, dependencies = {}) {
   const report = { project: root, binding: target, automation: automation(root),
     workspace: target.kind === 'cloud' ? preferences(root).cloudBrain?.workspaceName : undefined,
     credentialsPresent: target.kind === 'cloud' ? Boolean(readJson(credentialPath(target.server), {}).tokens) : undefined,
-    mcp: inspectMcp(root), integrations: inspectIntegrations(root), receipts,
+    maintenance: pendingDelegations(root), mcp: inspectMcp(root), integrations: inspectIntegrations(root), receipts,
     adoption: 'Model use of recalled knowledge cannot be inferred from configuration or tool calls.' };
   if (flags.online && target.kind !== 'unbound') {
     try {
@@ -53,6 +54,11 @@ export function formatStatus(report) {
   lines.push(`Connection check: ${report.live ? report.live.accessible ? 'Brain reachable' + (report.mcpProbe?.recall ? '; MCP launch and recall passed' : '') : `Failed: ${report.live.error}` : 'Not run; use mmx status --online'}`);
   if (report.mcpProbe?.connected === false) lines.push(`MCP check: Failed: ${report.mcpProbe.error}`);
   if (report.integrations.some(item => item.agent === 'codex')) lines.push('Codex hooks require project trust and review in /hooks. Configuration does not prove execution.');
+  if (report.maintenance?.length) {
+    const counts = new Map();
+    for (const item of report.maintenance) counts.set(item.status, (counts.get(item.status) || 0) + 1);
+    lines.push(`Delegated memory: ${[...counts].map(([state, count]) => `${count} ${state}`).join(', ')} (active and up to 5 recent finished tasks; pending is not saved knowledge)`);
+  }
   const call = report.receipts.find(item => item.event === 'tool-call' && item.status === 'success');
   const hook = report.receipts.find(item => item.status === 'emitted');
   lines.push(`MCP activity: ${call ? `${call.client} called ${call.tool} at ${call.time}` : 'No tool calls observed for the current setup'}`);

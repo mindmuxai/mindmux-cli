@@ -62,3 +62,17 @@ mmx mcp serve
 The additional `mindmux_brain` tool supports local and Cloud status, index, reindex, list, search, recall, read, create, update, append, archive, roots, read-root, update-root, and review operations. Bodies pass through stdin without shell interpolation. Cloud `isError`, content, and structured content are preserved. Restart the MCP service after changing a binding.
 
 For `mindmux_brain` updates, use `changeKind: "substantive"` with `summary`, or Cloud `changeKind: "correction"` without `summary`/`source`. `body` is always the complete replacement content and `expectedVersion` is the string version returned by `read`. Omitting `changeKind` keeps the default substantive behavior. Raw `update_compiled_truth` calls use Cloud field names (`compiledTruth`, numeric `expectedVersion`, and `timelineEntry` for substantive updates).
+
+## Recovering failed writes
+
+Page/root mutations record a local operation ID, target binding, intent hashes and acknowledgment/verification state in ignored `.mindmux/cli/writes/`. Successful response payloads remain unchanged. Each write is read back; versions and applicable submitted-content/metadata checks must match. Records contain hashes rather than submitted bodies or conversations and are removed by `mmx clean`.
+
+When a mutation fails, structured errors expose `operationId`, `recovery` and `next`. Plain-text errors also print the recovery command. Inspect it with:
+
+```sh
+mmx brain recover OPERATION_ID
+```
+
+Recovery only reads Brain data and updates the local receipt; it never replays a mutation. An acknowledged write can become `verified` after its read-back service recovers. A lost write response may produce `content-matches`; matching desired content is not proof that this request committed, so it remains an unknown outcome. Append recovery cannot infer success from similar Timeline text. `conflict`, `unknown` and `not-started` require reconciling current content before another write. Changed bindings are rejected.
+
+During a still-active original review, adding `--review-token ORIGINAL_TOKEN` can register a recovered acknowledged proof and clear only that operation's failure. Recovering an older success never clears a newer unknown write on the same Page. A different or closed token cannot claim the operation. The MCP facade supports `operation: "recover"`, `operationId`, and optional `reviewToken`. Neither recovery nor mutation handling automatically repeats a failed write; server-side idempotency is not assumed.

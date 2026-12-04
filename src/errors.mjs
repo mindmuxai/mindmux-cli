@@ -5,6 +5,7 @@ export class CliError extends Error {
     this.next = next;
     this.retryable = retryable;
     this.outcome = outcome;
+    if (cause?.operationId) { this.operationId = cause.operationId; this.recovery = cause.recovery; }
     if (cause instanceof CliError && cause.upstreamCode !== undefined) this.upstreamCode = cause.upstreamCode;
   }
 }
@@ -18,6 +19,7 @@ export function errorResult(error) {
     retryable: error instanceof CliError ? error.retryable : false,
     outcome: nativeUsage ? 'not-started' : error instanceof CliError ? error.outcome : 'unknown',
     ...(error.upstreamCode !== undefined ? { upstreamCode: error.upstreamCode } : {}),
+    ...(error.operationId ? { operationId: error.operationId, recovery: error.recovery } : {}),
     next: error.next || (nativeUsage ? 'Inspect mmx schema <command> and correct the arguments.'
       : 'Inspect the error. Before retrying a mutation, read the target to verify whether it completed.'),
   };

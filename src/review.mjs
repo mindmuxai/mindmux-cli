@@ -1,17 +1,21 @@
+import { guardPath } from './host-config.mjs';
+import { targetKey } from './target-key.mjs';
+export { targetKey } from './target-key.mjs';
+import { verifiedWrite, recoverWrite, contentHash } from './write-recovery.mjs';
 import { CliError } from './errors.mjs';
 import { automation, automationMatches } from './automation.mjs';
 import { createHash, randomBytes } from 'node:crypto';
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, readdirSync, existsSync } from 'node:fs';
 import { acquireProcessLock } from './process-lock.mjs';
 import { join } from 'node:path';
-import { binding, preferences, readJson, writeJson } from './storage.mjs';
+import { binding, readJson, writeJson } from './storage.mjs';
 import { withBrain } from './brain.mjs';
 
 const hash = text => createHash('sha256').update(text).digest('hex');
-export const targetKey = root => hash(JSON.stringify([binding(root), preferences(root).mindmuxCli?.bindingRevision || null]));
 const directory = root => join(root, '.mindmux/cli/reviews');
 const statePath = (root, session) => join(directory(root), `${session}.json`);
 const lifetime = 24 * 60 * 60 * 1000;
+const cancelled = (root, token) => readJson(join(directory(root), 'cancelled', `${token}.json`), {}).cancelled === true;
 const open = state => ['active', 'recovering'].includes(state.status) && state.expiresAt > Date.now();
 
 // One lock protects the active turn, writes, receipts and Stop for this session.
@@ -33,7 +37,7 @@ async function locked(root, session, run) {
 const sessionKey = input => typeof input.session_id === 'string' && input.session_id.trim() ? hash(input.session_id) : null;
 const turnId = input => typeof input.turn_id === 'string' && input.turn_id.trim() ? input.turn_id : null;
 function active(root, state, token) {
-  if (!automationMatches(root, state.automationRevision || 'initial') || !open(state) || state.targetKey !== targetKey(root) || state.token !== token) throw new Error('Memory review token is stale, expired, closed or belongs to another Brain.');
+  if (cancelled(root, token) || !automationMatches(root, state.automationRevision || 'initial') || !open(state) || state.targetKey !== targetKey(root) || state.token !== token) throw new Error('Memory review token is stale, expired, closed or belongs to another Brain.');
 }
 function tokenSession(root, token) {
   if (!/^[a-f0-9]{64}$/.test(token || '')) throw new Error('A valid --review-token is required.');
@@ -42,7 +46,8 @@ function tokenSession(root, token) {
   return session;
 }
 function diagnostic(root, state, status, error) {
-  writeJson(join(root, '.mindmux/cli/last-codex-review.json'), { time: new Date().toISOString(), agent: 'codex', event: 'review',
+  const agent = state.kind === 'delegation' ? 'native-subagent' : 'codex';
+  writeJson(join(root, `.mindmux/cli/last-${agent}-review.json`), { time: new Date().toISOString(), agent, event: 'review',
     targetKey: state.targetKey, status, ...(error ? { error: String(error).slice(0, 500) } : {}) });
 }
 
@@ -111,12 +116,17 @@ export async function stopReview(root, input, { expectedTarget, expectedRevision
       || (expectedGeneration !== undefined && (state.token ?? null) !== expectedGeneration)) return { status: 'review-unavailable' };
     if (!automationMatches(root, state.automationRevision || 'initial') || state.turnId !== turn || state.targetKey !== targetKey(root)) return { status: 'review-unavailable' };
     if (['aborted', 'error'].includes(input.status) || input.hook_event_name === 'Interrupt') {
+      if (state.delegation?.token) writeJson(join(directory(root), 'cancelled', `${state.delegation.token}.json`), { cancelled: true });
       state.status = 'aborted'; save(state); return { status: 'review-aborted' };
     }
+    if (state.status === 'delegated') return { status: 'review-delegated', outcome: 'delegated' };
     if (state.status === 'completed') return { status: 'review-completed' };
     if (state.status === 'deferred') return { status: 'review-deferred' };
     if (state.status === 'missed') return { status: 'review-missed' };
     if (!open(state)) return { status: state.status === 'failed' ? 'recovery-exhausted' : 'review-expired' };
+    if (state.receipt?.outcome === 'delegated') {
+      state.status = 'delegated'; save(state); return { status: 'review-delegated', outcome: 'delegated' };
+    }
     if (state.receipt) {
       state.status = 'completed'; save(state);
       return { status: 'review-completed', outcome: state.receipt.outcome };
@@ -141,20 +151,17 @@ async function readResource(brain, resource) {
 
 // Called only around actual CLI mutations, including the MCP facade's CLI calls.
 // Holding the session lock prevents a late write from authorizing a newer turn.
-export async function reviewedWrite(root, token, brain, resource, run) {
-  if (!token) return run();
+export async function reviewedWrite(root, token, brain, resource, run, intent) {
+  if (!token) return (await verifiedWrite(root, token, brain, resource, run, intent)).result;
   const session = tokenSession(root, token);
   return locked(root, session, async (state, save) => {
     active(root, state, token);
     if (JSON.stringify(brain.target) !== JSON.stringify(binding(root))) throw new Error('Brain binding changed before the operation.');
     let written = false;
     try {
-      const result = await run(); written = true;
-      const verified = await readResource(brain, resource);
-      const returned = versionOf(result);
-      if (returned !== undefined && String(returned) !== String(verified.version)) throw new Error('Brain changed before write verification; read the current version.');
+      const { result, proof: verified, operationId } = await verifiedWrite(root, token, brain, resource, run, intent); written = true;
       active(root, state, token);
-      state.writes = [...state.writes.filter(item => item.kind !== resource.kind || item.id !== resource.id), verified];
+      state.writes = [...state.writes.filter(item => item.kind !== resource.kind || item.id !== resource.id), { ...verified, operationId }];
       delete state.receipt;
       delete state.deferred;
       state.failures = (state.failures || []).filter(item => item.kind !== resource.kind || item.id !== resource.id);
@@ -165,24 +172,34 @@ export async function reviewedWrite(root, token, brain, resource, run) {
     } catch (error) {
       delete state.receipt;
       state.error = `${written ? 'Write completed but verification failed' : 'Write failed'}: ${error.message}`;
-      state.failures = [...(state.failures || []).filter(item => item.kind !== resource.kind || item.id !== resource.id), { ...resource, error: state.error }];
+      state.failures = [...(state.failures || []).filter(item => item.kind !== resource.kind || item.id !== resource.id), { ...resource, operationId: error.operationId, error: state.error }];
       save(state); diagnostic(root, state, 'review-failed', state.error);
+      if (error.operationId) throw error;
       throw new CliError(error instanceof CliError ? error.code : 'WRITE_FAILED', state.error, { next: error.next, outcome: written ? 'unknown' : error.outcome || 'unknown', cause: error });
     }
   });
 }
 
 export async function finishReview(root, { token, outcome, reason, id }) {
-  if (!['saved', 'no-changes', 'already-covered', 'deferred'].includes(outcome)) throw new Error('Review outcome must be saved, no-changes, already-covered or deferred.');
+  if (!['saved', 'no-changes', 'already-covered', 'deferred', 'delegated'].includes(outcome)) throw new Error('Review outcome must be saved, no-changes, already-covered, deferred or delegated.');
   if (typeof reason !== 'string' || !reason.trim() || reason.length > 1000 || /[\r\n\0]/.test(reason)) throw new Error('Review requires a single-line --reason (1–1000 characters).');
+  if (!token && outcome === 'delegated') return delegationResult(root, issueDelegation(root, reason));
   const session = tokenSession(root, token);
   return locked(root, session, async (state, save) => {
     const receipt = { outcome, reason: reason.trim(), ...(id ? { id } : {}) };
     // Permit an exact retry after completion, but never rewrite an old receipt.
-    if (automationMatches(root, state.automationRevision || 'initial') && state.token === token && state.targetKey === targetKey(root) && state.expiresAt > Date.now() && state.status === 'completed'
-      && JSON.stringify(state.receipt) === JSON.stringify(receipt)) return { reviewed: true, outcome };
+    if (automationMatches(root, state.automationRevision || 'initial') && state.token === token && state.targetKey === targetKey(root) && state.expiresAt > Date.now() && ['completed', 'delegated'].includes(state.status)
+      && JSON.stringify(state.receipt) === JSON.stringify(receipt)) return outcome === 'delegated' ? delegationResult(root, state.delegation) : { reviewed: true, outcome };
     active(root, state, token);
     try {
+      if (outcome === 'delegated') {
+        if (state.kind === 'delegation') throw new CliError('INVALID_ARGUMENT', 'A delegated memory task must not delegate again.');
+        if (state.error || state.writes.length) throw new CliError('INVALID_ARGUMENT', 'Finish or recover existing writes before handing off another maintenance task.');
+        if (!state.delegation) state.delegation = issueDelegation(root, reason);
+        state.receipt = receipt; save(state);
+        diagnostic(root, state, 'review-delegated');
+        return delegationResult(root, state.delegation);
+      }
       if (outcome === 'deferred') {
         delete state.receipt; state.error = receipt.reason; state.deferred = receipt; save(state);
         diagnostic(root, state, 'review-deferred', receipt.reason);
@@ -201,7 +218,9 @@ export async function finishReview(root, { token, outcome, reason, id }) {
           }
         });
       }
-      active(root, state, token); state.receipt = receipt; delete state.deferred; save(state);
+      active(root, state, token); state.receipt = receipt; delete state.deferred;
+      if (state.kind === 'delegation') state.status = 'completed';
+      save(state);
       diagnostic(root, state, 'review-registered');
       return { reviewed: true, outcome };
     } catch (error) {
@@ -209,4 +228,61 @@ export async function finishReview(root, { token, outcome, reason, id }) {
       throw error;
     }
   });
+}
+
+export async function recoverReviewedWrite(root, token, brain, id) {
+  if (!token) return (await recoverWrite(root, brain, id)).recovery;
+  const session = tokenSession(root, token);
+  return locked(root, session, async (state, save) => {
+    active(root, state, token);
+    const { recovery, record } = await recoverWrite(root, brain, id);
+    if (record.reviewTokenHash !== contentHash(token)) throw new CliError('REVIEW_MISMATCH', 'This operation was not issued with this review token.');
+    if (recovery.state === 'verified') {
+      active(root, state, token);
+      state.writes = [...state.writes.filter(item => item.kind !== recovery.proof.kind || item.id !== recovery.proof.id), { ...recovery.proof, operationId: id }];
+      // Recovering an old success cannot resolve a different, newer unknown write.
+      // Legacy failures without an operation ID also remain unresolved.
+      state.failures = (state.failures || []).filter(item => item.operationId !== id);
+      delete state.receipt; delete state.deferred;
+      if (state.failures.length) state.error = state.failures[0].error; else delete state.error;
+      save(state);
+    }
+    return recovery;
+  });
+}
+
+// This is a scoped maintenance receipt, never an Agent launcher or an authority
+// grant. The host/model chooses whether and how to use a native subagent.
+function issueDelegation(root, reason) {
+  guardPath(root, directory(root));
+  const policy = automation(root);
+  if (policy.paused || binding(root).kind === 'unbound') throw new CliError('DELEGATION_UNAVAILABLE', 'Select a Brain and enable automatic memory before registering delegated maintenance.');
+  const token = randomBytes(32).toString('hex'), session = hash('delegation:' + token);
+  const state = { kind: 'delegation', token, session, targetKey: targetKey(root), automationRevision: policy.revision,
+    status: 'active', createdAt: new Date().toISOString(), expiresAt: Date.now() + 15 * 60 * 1000, writes: [], reason: reason.trim() };
+  writeJson(statePath(root, session), state);
+  writeJson(join(directory(root), 'tokens', `${token}.json`), { session });
+  return { session, token };
+}
+function delegationResult(root, delegation) {
+  if (!/^[a-f0-9]{64}$/.test(delegation?.session || '')) throw new CliError('DELEGATION_UNAVAILABLE', 'Invalid delegation receipt.');
+  const state = readJson(statePath(root, delegation.session), {});
+  const usable = open(state) && state.targetKey === targetKey(root) && automationMatches(root, state.automationRevision) && !cancelled(root, state.token);
+  return { reviewed: false, outcome: 'delegated', saved: false, maintenanceStatus: state.status === 'completed' ? 'completed' : usable ? 'pending' : 'unavailable',
+    ...(usable ? { reviewToken: state.token, expiresAt: new Date(state.expiresAt).toISOString() } : {}),
+    next: 'No subagent was started. If you choose native delegation, pass the returned token, exact project binding, confirmed conclusions and sources to that worker. It uses this token on mutations and registers its own truthful review outcome. Pending work is not saved knowledge. Do not launch another CLI model process or recursively delegate.' };
+}
+export function pendingDelegations(root) {
+  const dir = directory(root);
+  if (!existsSync(dir)) return [];
+  const key = targetKey(root);
+  const items = readdirSync(dir).filter(name => /^[a-f0-9]{64}\.json$/.test(name)).map(name => readJson(join(dir, name), {}))
+    .filter(state => state.kind === 'delegation' && state.targetKey === key)
+    .map(state => ({ id: state.session.slice(0, 12), createdAt: state.createdAt || new Date(state.expiresAt - 15 * 60 * 1000).toISOString(),
+      status: cancelled(root, state.token) ? 'cancelled' : state.status === 'completed' ? state.receipt?.outcome || 'completed'
+      : !automationMatches(root, state.automationRevision) ? 'invalidated' : !open(state) ? 'expired' : state.deferred ? 'deferred' : state.error ? 'failed' : 'pending',
+      expiresAt: new Date(state.expiresAt).toISOString() }))
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt) || a.id.localeCompare(b.id));
+  const active = item => ['pending', 'failed', 'deferred'].includes(item.status);
+  return [...items.filter(active), ...items.filter(item => !active(item)).slice(0, 5)];
 }
