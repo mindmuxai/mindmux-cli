@@ -78,7 +78,7 @@ Cloud reads use `read_brain_index`; `reindex_brain` regenerates and persists a d
 
 Raw user prompts are not persisted. Session retrieval caches under `.mindmux/cli/sessions/` contain Brain content and are ignored by Git, with mode `0600`. Pending Cursor delivery expires after ten minutes; changing a binding invalidates reuse. Historical cache cleanup is manual.
 
-Hook registration and migration of legacy instruction blocks are idempotent. Codex and Claude Code hooks cover compatible, enabled and trusted main sessions; child agents, disabled hooks, forced termination and host failures are not guaranteed. Disconnect removes owned entries while preserving user content, Brain data, other hooks, and skills. Malformed configuration or markers cause an error rather than being overwritten. `doctor` reports recognized duplicate brain.md integrations; use the original installer to remove older hooks or global skills when replacing them.
+Hook registration and migration of legacy instruction blocks are idempotent. Codex and Claude Code hooks cover compatible, enabled and trusted main sessions; child agents, disabled hooks, forced termination and host failures are not guaranteed. Disconnect removes owned entries while preserving user content, Brain data, other hooks, and skills. Before uninstalling the CLI executable, follow the [full uninstall guide](uninstall.md) to remove hooks and setup-managed MCP launchers in every project/worktree. Malformed configuration or markers cause an error rather than being overwritten. `doctor` reports recognized duplicate brain.md integrations; use the original installer to remove older hooks or global skills when replacing them.
 
 ### Optional native memory maintenance
 

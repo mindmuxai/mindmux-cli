@@ -1,11 +1,11 @@
 ---
 name: mindmux-cli
-description: Recall and maintain a project's bound MindMux Brain. Use when prior decisions or constraints matter to current work, confirmed knowledge needs saving, or the user requests MindMux setup, troubleshooting or upgrades.
+description: Recall and maintain a project's bound MindMux Brain. Use when prior decisions or constraints matter to current work, confirmed knowledge needs saving, or the user requests MindMux setup, troubleshooting, upgrades or uninstall.
 ---
 
 # MindMux CLI
 
-Use the bound Brain to inform the user's task and retain confirmed knowledge. A greeting, proposal or routine implementation step need not produce a write. This guide is self-contained when printed by `mmx --skill`; it neither installs a Skill nor enables hooks.
+Use the bound Brain to inform the user's task and retain confirmed knowledge. A greeting, proposal or routine implementation step need not produce a write. This guide is self-contained when printed by `mmx --skill`; it neither installs a Skill nor enables hooks. For setup, upgrade or uninstall requests, use the relevant lifecycle section directly; Brain reads/writes are unnecessary unless requested.
 
 ## 1. Check scope
 
@@ -153,6 +153,21 @@ mmx setup -agent --agent codex
 
 For requested upgrades, inspect `mmx update --help`, run `mmx update --check --json`, then `mmx update --yes --json`. Keep the original installation manager and inspect every project's refresh result. Manual npm/pnpm upgrades need `mmx update --refresh-integrations`. Do not replace source installations or add a second global copy to bypass an error. Restart affected agents. `clean` is a local reset, not an upgrade: it removes local integration/binding/data and, by default, CLI login; Cloud data remains.
 
+## Requested uninstall
+
+Use this only when the user requests uninstall/removal; never uninstall to repair a failed recall, write, login or upgrade. Clarify whether a request to disconnect just one project means a project-only removal rather than uninstalling the shared executable.
+
+```sh
+mmx uninstall --help
+mmx uninstall --dry-run --json
+```
+
+Explain the preview scope and retained data using the returned result. Discovery covers the current project and setup projects recorded in the current CLI home, not every project on disk. Unrecorded connect-only projects and other `MINDMUX_HOME` installations need separate cleanup before package removal. Default uninstall preserves Brain data, bindings, login, runtime receipts, backups and Cloud data; it may restore migrated independent MCP connections.
+
+Once the user has authorized that scope, run `mmx uninstall --yes --json`; run `mmx uninstall --keep-cli --yes --json` when the user wants integration cleanup while retaining the executable. `--keep-cli` still covers all discovered projects; use `mmx remove` for setup-managed integrations in only the intended project, or `mmx disconnect --agent NAME` for that agent's connect-only hooks/rules. Do not substitute `clean`, delete the CLI home or remove Cloud data without a separate request. Preserve the original installer; do not install a second copy to bypass ownership conflicts.
+
+Check `status`, `packageRemoved`, every project's result and warnings. `preview`/`cancelled` does not mean uninstalled; `integrations-removed` keeps the CLI; `manual` requires removal with the original installer; `blocked`/`package-failed` is incomplete and can retain successful project cleanup. Only `uninstalled` with `packageRemoved: true` confirms removal of the owning global package; other CLI copies and global agent settings may remain. After cleanup, ask the user to restart agents and check hooks/MCP; open a fresh terminal to check remaining `mmx` copies. Do not invoke the removed CLI for verification or claim local removal revoked Cloud authorization.
+
 ## MCP mapping
 
-The bound `mindmux_brain` facade supports the advertised Brain operations with camelCase arguments (`expectedVersion`, `changeKind`, `reviewToken`, `operationId`) and `body` instead of stdin. Setup and upgrades are CLI commands, not facade operations. Use `operation: "review"` for review registration. An authenticated MCP is usable only for the same bound Brain; raw Cloud tools cannot register token-bearing write evidence. Low-level `mmx mcp call` does not inject the binding. Inspect advertised schemas or `mmx --help` for additional operations.
+The bound `mindmux_brain` facade supports the advertised Brain operations with camelCase arguments (`expectedVersion`, `changeKind`, `reviewToken`, `operationId`) and `body` instead of stdin. Setup, upgrades and uninstall are CLI commands, not facade operations. Use `operation: "review"` for review registration. An authenticated MCP is usable only for the same bound Brain; raw Cloud tools cannot register token-bearing write evidence. Low-level `mmx mcp call` does not inject the binding. Inspect advertised schemas or `mmx --help` for additional operations.

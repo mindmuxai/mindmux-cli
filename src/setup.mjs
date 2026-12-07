@@ -7,7 +7,7 @@ import { execFileSync } from 'node:child_process';
 import { UnauthorizedError } from '@modelcontextprotocol/sdk/client/auth.js';
 import { binding, preferences, mergePreferences, readJson, writeJson, writeAtomic, homeDir, DEFAULT_SERVER, serverUrl, ignoreRuntime } from './storage.mjs';
 import { login, credentialPath, withCloud } from './cloud.mjs';
-import { AGENTS, connect, integrationFiles, managedBlock, requireHookOwnership } from './integrations.mjs';
+import { AGENTS, connect, integrationFiles, managedBlock, requireHookOwnership, discoverHookAgents } from './integrations.mjs';
 import { localCommand } from './brain.mjs';
 import { planHost, hostState, guardPath } from './host-config.mjs';
 import { probeMcp } from './mcp-server.mjs';
@@ -80,7 +80,7 @@ async function transaction(root, files, run) {
     throw new Error(`${error.message} Project configuration restored. Backup: ${backup}`);
   }
 }
-function preflight(root, agents, manifest, migrate, remove = false, repair = false) {
+function preflight(root, agents, manifest, migrate, remove = false, repair = false, hooksOnlyWithoutRecord = false) {
   return agents.map(agent => {
     const files = integrationFiles(root, agent);
     guardPath(root, files.rules);
@@ -93,7 +93,7 @@ function preflight(root, agents, manifest, migrate, remove = false, repair = fal
     }
     requireHookOwnership(root, agent);
     if (!remove && agent === 'claude-code') requireHooksAvailable(inspectHookAvailability(root, agent));
-    return { agent, plan: planHost(root, agent, manifest.agents?.[agent], { migrate, remove, repair }) };
+    return { agent, plan: hooksOnlyWithoutRecord && !manifest.agents?.[agent] ? null : planHost(root, agent, manifest.agents?.[agent], { migrate, remove, repair }) };
   });
 }
 const fingerprint = files => createHash('sha256').update(JSON.stringify(files)).digest('hex');
@@ -368,4 +368,51 @@ export async function removeSetup(root, flags = {}, { lockHeld = false } = {}) {
     process.removeListener('SIGINT', interrupt); process.removeListener('SIGTERM', terminate);
     process.removeListener('exit', cleanup); cleanup();
   }
+}
+
+// Uninstall uses the same ownership checks, snapshots and rollback as setup.
+// The coordinator holds setup locks across every project until package removal.
+export function planUninstallProject(root) {
+  const manifestPath = setupPath(root), integrationPath = join(root, '.mindmux/cli/integrations.json');
+  guardPath(root, manifestPath); guardPath(root, integrationPath);
+  const manifest = readJson(manifestPath, {}), integrations = readJson(integrationPath, {});
+  if (manifest.agents !== undefined && (!manifest.agents || typeof manifest.agents !== 'object' || Array.isArray(manifest.agents))) throw new Error('Invalid setup agents. Restore the ownership record before uninstalling.');
+  if (Object.keys(manifest.agents || {}).some(agent => !supported.includes(agent))) throw new Error('Unknown setup-managed agent. Review ownership before uninstalling.');
+  const agents = new Set([...Object.keys(manifest.agents || {}), ...Object.keys(integrations), ...discoverHookAgents(root)]);
+  for (const agent of AGENTS) {
+    const { rules } = integrationFiles(root, agent); guardPath(root, rules);
+    const text = existsSync(rules) ? readFileSync(rules, 'utf8') : '';
+    if (agent === 'cursor' && text.includes('<!-- mindmux-cli managed rule file -->') && !text.includes('<!-- BEGIN mindmux-cli -->')) throw new Error(`Cursor rule has lost its managed block: ${rules}. Review it before uninstalling.`);
+    if (text.includes('<!-- BEGIN mindmux-cli -->')) agents.add(agent);
+  }
+  // Do not report success if a CLI MCP launcher lost its restoration record.
+  for (const agent of supported) {
+    const state = hostState(root, agent), args = state.entry?.args;
+    if (!manifest.agents?.[agent] && (state.text.includes('# BEGIN mindmux-cli MCP') ||
+      (Array.isArray(args) && args.length === 5 && args[1] === '--project' && typeof args[2] === 'string' && args[3] === 'mcp' && args[4] === 'serve'))) {
+      throw new Error(`MCP ownership record is missing for ${state.path}. Restore setup.json from its configuration backup before uninstalling.`);
+    }
+  }
+  const names = [...agents].sort();
+  if (names.some(agent => !AGENTS.includes(agent))) throw new Error('Unknown integration agent. Review ownership before uninstalling.');
+  const plans = preflight(root, names, manifest, false, true, false, true);
+  const files = snapshot(root, pathsFor(root, names));
+  return { project: root, agents: names, fingerprint: fingerprint(files),
+    restoredMcp: plans.filter(({ agent, plan }) => plan && (manifest.agents[agent].original || Object.keys(manifest.agents[agent].suppressed || {}).length)).map(({ agent }) => agent) };
+}
+
+export async function removeUninstallProject(root, expected) {
+  const current = planUninstallProject(root);
+  if (JSON.stringify(current) !== JSON.stringify(expected)) throw new Error('Project configuration changed after the uninstall preview. Run uninstall again.');
+  if (!current.agents.length) return { removed: [], status: 'unconfigured' };
+  const manifest = readJson(setupPath(root), {});
+  const plans = preflight(root, current.agents, manifest, false, true, false, true);
+  return transaction(root, snapshot(root, pathsFor(root, current.agents)), async () => {
+    for (const { agent, plan } of plans) {
+      connect(root, agent, { remove: true });
+      if (plan) { writeAtomic(plan.path, plan.content); delete manifest.agents[agent]; }
+    }
+    if (existsSync(setupPath(root))) writeJson(setupPath(root), manifest);
+    return { removed: current.agents, status: 'removed', restoredMcp: current.restoredMcp };
+  });
 }
