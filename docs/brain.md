@@ -34,6 +34,12 @@ cat architecture.md | mmx brain update-root architecture --expected-version <ver
 
 Read the current version before updating. Local versions are file SHA-256 hashes; Cloud versions are positive server-side integers. Conflicts are not overwritten or retried automatically. For a new root, pass `--expected-version new`; existing roots require their current version.
 
+Page categories match brain.md's six-category contract: `project`, `concept`, `decision`, `person`, `organization`, `reference`.
+
+Root bodies must start with an authored Markdown H1 (`# Title`, 1–200 characters), followed by meaningful content. The heading supplies the title, and Roots have no Page Timeline. This differs from ordinary Page content, whose opening prose supplies its summary. A local historical Root without a stored H1 can reuse its frontmatter title once; after migration it must include the H1 on every write. CLI and facade format validation runs before mutation or Cloud connection and reports `INVALID_ARGUMENT` with `outcome: not-started`, without a recovery receipt.
+
+Root preflight content stays attached to the binding generation that produced it. A binding change between preflight and writing, including switching away and back, rejects the operation with `BINDING_CHANGED` instead of sending captured content to the new target.
+
 `update` replaces the entire current Page body; read the full Page first and preserve unrelated content. When a requirement is removed or reversed, remove it from current content rather than only adding a conflicting Timeline note. `append` is for independent evidence or events that do not change current content.
 
 `--change-kind substantive` is the default, preserving existing commands, and requires `--summary` (with optional `--source`). The content replacement and one Timeline entry are atomic. Cloud `--change-kind correction` is for typos, formatting or erroneous initial content: omit both `--summary` and `--source`; the Timeline is unchanged. Invalid combinations fail without an update request. Local brain.md does not support Timeline-free correction: use the default update with a concise correction summary.

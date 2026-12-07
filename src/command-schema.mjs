@@ -1,5 +1,6 @@
 import { VERSION } from './version.mjs';
 import { usageError } from './errors.mjs';
+import { PAGE_CATEGORIES, ROOT_BODY_DESCRIPTION } from './brain-contract.mjs';
 
 export const OPTIONS = Object.fromEntries([
   ...['project', 'agent', 'brain-id', 'server', 'workspace-id', 'name', 'description', 'id', 'title', 'category', 'status', 'source', 'expected-version', 'change-kind', 'summary', 'kind', 'args', 'review-token', 'outcome', 'reason', 'manager'].map(key => [key, { type: 'string' }]),
@@ -22,7 +23,7 @@ const string = description => ({ type: 'string', minLength: 1, ...(description ?
 const enumeration = values => ({ type: 'string', enum: values });
 export const BRAIN_FIELDS = {
   id: { ...string(), pattern: '^[a-z0-9][a-z0-9-]*$' }, title: string(),
-  category: enumeration(['project', 'concept', 'decision', 'person', 'reference']),
+  category: enumeration(PAGE_CATEGORIES),
   status: enumeration(['active', 'draft', 'archived']), source: string(),
   expectedVersion: string('Use the version returned by read; Cloud uses a positive integer string, Local uses a content hash. Root creation uses new.'),
   changeKind: enumeration(['correction', 'substantive']), summary: string(),
@@ -52,7 +53,8 @@ export const BRAIN_OPERATIONS = {
     ], notes: ['changeKind defaults to substantive. Timeline-free correction requires Cloud. Read the complete Page before updating.'] },
   append: write('Append evidence that does not replace current knowledge.', ['id', 'kind', 'summary', 'source', 'reviewToken'], ['id', 'summary'], 'id'),
   archive: write('Archive a Page.', ['id', 'reviewToken'], ['id'], 'id'),
-  'update-root': write('Replace a complete root Page; expectedVersion=new creates it.', ['slug', 'expectedVersion', 'body', 'reviewToken'], ['slug', 'expectedVersion', 'body'], 'slug', true),
+  'update-root': { ...write('Replace a complete root Page with an authored H1 and meaningful content; expectedVersion=new creates it.', ['slug', 'expectedVersion', 'body', 'reviewToken'], ['slug', 'expectedVersion', 'body'], 'slug', true),
+    bodyDescription: ROOT_BODY_DESCRIPTION },
   review: { ...read('Register local Codex review metadata, not a Brain Page.', ['reviewToken', 'outcome', 'reason', 'id'], ['outcome', 'reason']), effect: 'local-write',
     conditions: [{ if: { properties: { outcome: { const: 'already-covered' } }, required: ['outcome'] }, then: { required: ['id'] } }, { if: { properties: { outcome: { const: 'delegated' } }, required: ['outcome'] }, else: { required: ['reviewToken'] } }] },
 };
@@ -60,7 +62,7 @@ export const flagName = key => ({ expectedVersion: 'expected-version', changeKin
 export function brainInputSchema(operation) {
   const spec = Object.hasOwn(BRAIN_OPERATIONS, operation) ? BRAIN_OPERATIONS[operation] : null;
   if (!spec) throw usageError('Unknown Brain operation.');
-  return { type: 'object', properties: Object.fromEntries(spec.fields.map(key => [key, BRAIN_FIELDS[key]])), required: spec.required, additionalProperties: false,
+  return { type: 'object', properties: Object.fromEntries(spec.fields.map(key => [key, key === 'body' && spec.bodyDescription ? { ...BRAIN_FIELDS[key], description: spec.bodyDescription } : BRAIN_FIELDS[key]])), required: spec.required, additionalProperties: false,
     ...(spec.conditions ? { allOf: spec.conditions } : {}) };
 }
 export function validateBrainArguments(operation, rest, flags) {

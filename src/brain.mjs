@@ -9,6 +9,7 @@ import { requireBinding } from './storage.mjs';
 import { withCloud } from './cloud.mjs';
 import { pageSummary, renderIndex } from './brain-index.mjs';
 import { targetKey, assertBrainTarget } from './target-key.mjs';
+import { rootBodyForWrite } from './brain-contract.mjs';
 
 const require = createRequire(import.meta.url);
 export const brainPackage = dirname(require.resolve('@mindmux/brain-md/package.json'));
@@ -24,6 +25,25 @@ const idCheck = id => { if (!/^[a-z0-9][a-z0-9-]*$/.test(id || '')) throw new Er
 const rootCheck = slug => { if (!['background', 'architecture', 'flow', 'mindmap', 'stack', 'roadmap'].includes(slug)) throw new Error('Unknown root page slug.'); };
 const version = raw => createHash('sha256').update(raw).digest('hex');
 
+// Preflight before entering a mutation/review or opening a Cloud connection.
+// Only local historic Roots without an H1 can supply a stored fallback title.
+export async function prepareRootBody(root, slug, body) {
+  const target = requireBinding(root), bindingKey = targetKey(root);
+  let legacyRoot;
+  if (target.kind === 'local') {
+    rootCheck(slug);
+    const path = join(target.directory, `${slug}.md`);
+    if (existsSync(path)) {
+      const api = await lib();
+      assertBrainTarget(root, { target, bindingKey });
+      legacyRoot = api.loadDoc(path);
+    }
+  }
+  const preparedBody = rootBodyForWrite(body, legacyRoot);
+  assertBrainTarget(root, { target, bindingKey });
+  return { body: preparedBody, binding: { target, bindingKey } };
+}
+
 function localMutation(root, run) {
   const lock = join(root, '.mindmux/cli/write.lock');
   mkdirSync(dirname(lock), { recursive: true });
@@ -34,10 +54,12 @@ function localMutation(root, run) {
   try { return run(); } finally { rmSync(lock, { recursive: true, force: true }); }
 }
 
-export async function withBrain(root, run) {
-  const target = requireBinding(root);
-  const bindingKey = targetKey(root);
+export async function withBrain(root, run, expectedBinding) {
+  // Keep preflight-derived content attached to its original binding generation.
+  // A freshly captured adapter must not authorize it against a different Brain.
+  const { target, bindingKey } = expectedBinding || { target: requireBinding(root), bindingKey: targetKey(root) };
   const checkTarget = () => assertBrainTarget(root, { target, bindingKey });
+  checkTarget();
   if (target.kind === 'cloud') return withCloud(target.server, async call => {
     checkTarget();
     const resolved = await call('resolve_brain', { brainId: target.brainId });
@@ -63,6 +85,7 @@ export async function withBrain(root, run) {
       append: args => invoke('append_timeline', args),
       archive: id => invoke('archive_page', { id }),
       updateRoot: async args => {
+        args = { ...args, body: rootBodyForWrite(args.body) };
         if (args.expectedVersion === 'new') {
           const { rootPages } = await invoke('list_root_pages');
           if (rootPages.some(page => page.slug === args.slug)) throw new Error('Root already exists. Read its current version before updating.');
@@ -117,7 +140,8 @@ export async function withBrain(root, run) {
       rootCheck(args.slug);
       const path = join(target.directory, `${args.slug}.md`);
       checkVersion({ version: existsSync(path) ? version(api.loadDoc(path).raw) : 'new' }, args.expectedVersion);
-      localCommand(root, ['update-root', args.slug], args.body);
+      const body = rootBodyForWrite(args.body, existsSync(path) ? api.loadDoc(path) : undefined);
+      localCommand(root, ['update-root', args.slug], body);
       return { slug: args.slug, version: version(api.loadDoc(path).raw) };
     }),
   });

@@ -6,7 +6,7 @@ import { parseArgs } from 'node:util';
 import { resolve, join, basename } from 'node:path';
 import { existsSync, rmSync, realpathSync } from 'node:fs';
 import { binding, projectRoot, preferences, mergePreferences, ignoreRuntime, readJson, writeJson, homeDir, serverUrl, DEFAULT_SERVER } from './storage.mjs';
-import { localCommand, withBrain } from './brain.mjs';
+import { localCommand, withBrain, prepareRootBody } from './brain.mjs';
 import { withCloud, withAuthLock, login, credentialPath } from './cloud.mjs';
 import { connect } from './integrations.mjs';
 import { runHook } from './hooks.mjs';
@@ -60,6 +60,7 @@ Brain (JSON output, automatically uses the selected local/cloud Brain):
     Codex hooks supply the token. Pass it to Brain mutations with --review-token TOKEN.
   cat root.md | mmx brain update-root SLUG --expected-version VERSION
     New local/cloud root: --expected-version new. Existing roots require their current version.
+    Root body starts with # Title (1–200 characters), followed by meaningful content.
 
 Cloud discovery and low-level access:
   mmx mcp serve                             stdio MCP sharing CLI authentication
@@ -334,8 +335,13 @@ export async function main(argv = process.argv.slice(2)) {
   if (command === 'brain') {
     // Validate before opening a connection or waiting on stdin.
     validateBrainArguments(action, rest, flags);
-    let content;
+    let content, expectedBinding;
     if (['create', 'update', 'update-root'].includes(action)) content = await body();
+    if (action === 'update-root') {
+      const prepared = await prepareRootBody(root, rest[0], content);
+      content = prepared.body;
+      expectedBinding = prepared.binding;
+    }
     const result = await withBrain(root, async brain => {
       const mutate = (resource, run, intent = {}) => reviewedWrite(root, flags['review-token'], brain, resource, run, { operation: action, ...intent });
       switch (action) {
@@ -373,7 +379,7 @@ export async function main(argv = process.argv.slice(2)) {
             expectedVersion: brain.target.kind === 'cloud' && expected !== 'new' ? cloudVersion(expected) : expected }), { bodyHash: contentHash(content) });
         }
       }
-    });
+    }, expectedBinding);
     output(result); return;
   }
   throw usageError('Unknown command. Run mmx schema or mmx help.');

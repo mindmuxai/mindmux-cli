@@ -41,7 +41,7 @@ Before writing, search/read for an existing topic. Capture confirmed requirement
 
 Write titles, knowledge and authored Timeline summaries/source descriptions in the user's working language, unless another language is requested. CLI prompts, docs, schemas and existing Pages do not set that language. Preserve IDs, commands, code, URLs and verbatim evidence.
 
-Begin the body with one or two sentences stating its conclusion, what the Page records and when to read it. Keep this opening current so the index extracts a useful summary; add no summary field or format changes.
+For ordinary Pages, begin the current body with one or two sentences stating its conclusion, what the Page records and when to read it. Keep this opening current so the index extracts a useful summary; add no summary field or format changes. Root pages follow the separate H1 rule below.
 
 | What changed? | Operation |
 | --- | --- |
@@ -58,6 +58,8 @@ mmx brain create --id oauth-policy --title "Authentication policy" \
   --category decision --source "User confirmed the authentication requirement" < decision.md
 ```
 
+Categories are `project`, `concept`, `decision`, `person`, `organization`, and `reference` for both local and Cloud Brains.
+
 For changes, read the complete Page first and preserve unrelated knowledge. Replace obsolete claims in the body; a conflicting Timeline append does not correct them.
 
 ```sh
@@ -66,7 +68,17 @@ mmx brain read oauth-policy
 mmx brain update oauth-policy --expected-version VERSION --summary "Why it changed" < replacement.md
 ```
 
-On version conflict, read again and reconcile newer content. Local brain.md only supports substantive updates: use a concise correction summary locally instead of a Timeline-free correction. For independent evidence use `mmx brain append PAGE_ID --kind evidence --summary "Evidence" --source "Source"`. Root updates use `mmx brain update-root SLUG --expected-version VERSION < root.md`; creation uses `new`.
+On version conflict, read again and reconcile newer content. Local brain.md only supports substantive updates: use a concise correction summary locally instead of a Timeline-free correction. For independent evidence use `mmx brain append PAGE_ID --kind evidence --summary "Evidence" --source "Source"`.
+
+Root updates use `mmx brain update-root SLUG --expected-version VERSION < root.md`; creation uses `new`. Root Markdown must start with an authored `# Title` (1–200 characters), followed by meaningful content, not just empty headings/comments. The H1 supplies the title; the slug is only a fixed slot. Roots have no Page Timeline. Only a local legacy root whose stored body lacks an H1 can reuse its stored title on the next write; subsequent writes must include the H1. Format errors return `INVALID_ARGUMENT` and `outcome: not-started`, without a mutation/recovery receipt.
+
+For example, an English Root body is:
+
+```markdown
+# Authentication architecture
+
+The authentication service uses OAuth with PKCE. Read this root before changing sign-in.
+```
 
 Send bodies through stdin from a file or quoted heredoc, without shell interpolation. JSON escapes are serialization: decode strings before reusing them and preserve unchanged quotes/backslashes/code. After mutation, read back and verify intended changes and unchanged values before claiming success.
 
