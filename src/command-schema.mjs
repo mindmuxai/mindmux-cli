@@ -4,7 +4,7 @@ import { PAGE_CATEGORIES, ROOT_BODY_DESCRIPTION } from './brain-contract.mjs';
 
 export const OPTIONS = Object.fromEntries([
   ...['project', 'agent', 'brain-id', 'server', 'workspace-id', 'name', 'description', 'id', 'title', 'category', 'status', 'source', 'expected-version', 'change-kind', 'summary', 'kind', 'args', 'review-token', 'outcome', 'reason', 'manager'].map(key => [key, { type: 'string' }]),
-  ...['local', 'online', 'no-open', 'confirm', 'help', 'version', 'skill', 'yes', 'migrate', 'json', 'keep-login', 'include-external-data', 'fix', 'check', 'refresh-integrations', 'all-projects', 'non-interactive', 'support'].map(key => [key, { type: 'boolean' }]),
+  ...['local', 'online', 'no-open', 'confirm', 'help', 'version', 'skill', 'yes', 'migrate', 'json', 'keep-login', 'include-external-data', 'fix', 'check', 'refresh-integrations', 'all-projects', 'non-interactive', 'support', 'dry-run', 'keep-cli'].map(key => [key, { type: 'boolean' }]),
 ]);
 // Parse output intent even when parseArgs rejects another argument. Never mistake
 // string option values or literal arguments after -- for an output flag.
@@ -116,6 +116,7 @@ const otherCommands = {
   setup: { description: 'Login, select a Brain and install project integrations. -agent aliases --non-interactive --json.', effect: 'configuration-and-cloud-write', inputSchema: { type: 'object', properties: setupProperties, additionalProperties: false }, notes: ['Use -agent for resumable Agent setup. input_required is a successful intermediate state. Never guess user selections.', 'Project creation requires explicit confirmation. --local excludes Cloud selection flags. --brain-id excludes --workspace-id/--name. --name requires --workspace-id.'] },
   status: { description: 'Inspect configuration and observed activity.', flags: ['online', 'json'], effect: 'read' },
   doctor: { description: 'Diagnose connectivity; --fix explicitly repairs configuration.', flags: ['online', 'json', 'fix', 'yes', 'support'], effect: 'configuration-write-with-fix' },
+  uninstall: { description: 'Remove current and recorded project integrations, then uninstall the owning global npm/pnpm package. Preserve Brain data and login.', flags: ['dry-run', 'keep-cli', 'yes', 'json', 'non-interactive', 'manager'], effect: 'configuration-and-installation-delete', notes: ['Discovery is limited to the current project and this CLI home records. Remove unrecorded connect-only integrations separately with --keep-cli. Configuration failures block package removal. Other installers require manual package removal.'] },
   update: { description: 'Upgrade with the owning installer and refresh managed connections.', flags: ['check', 'yes', 'json', 'manager', 'refresh-integrations', 'all-projects'], effect: 'installation-write-unless-check' },
   login: { description: 'Authorize Cloud access; use --non-interactive --json for resumable browser authorization.', flags: ['server', 'no-open', 'non-interactive', 'json', 'status'], effect: 'credentials-write' },
   logout: { description: 'Remove saved CLI credentials.', flags: ['server'], effect: 'credentials-write' },

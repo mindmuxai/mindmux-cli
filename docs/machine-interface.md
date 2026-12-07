@@ -8,6 +8,7 @@
 mmx schema
 mmx schema brain update
 mmx schema setup
+mmx schema uninstall
 ```
 
 These commands always return JSON. They work before setup/login, even with a nonexistent `--project` path, and do not access the network or create files. `schemaVersion` identifies the discovery contract; `cliVersion` identifies the installed implementation. The catalog describes command effects. Detailed Brain schemas define field types, required fields, conditional requirements, stdin and CLI flag mappings. Other command entries describe available flags and workflow notes; they do not model every interactive selection or service-side constraint.
@@ -57,3 +58,21 @@ Hook stdout uses the host's native schema, and `mcp serve` stdout is exclusively
 `brain review` adds outcome `delegated`. It requires a reason; a parent review token is optional only for this outcome. The result has `reviewed: false`, `saved: false`, `maintenanceStatus`, and a new `reviewToken` when pending maintenance is usable. It does not start an agent or report a saved Page. Worker completion uses the existing review outcomes and token-bearing mutations.
 
 `brain recover OPERATION_ID [--review-token TOKEN]` reads the existing target and local operation receipt, never replays a mutation, and reports `verified`, `content-matches`, `conflict`, `unknown` or `not-started`. Mutation errors add `operationId` and `recovery`; existing success payloads are preserved. Partial recall adds `partial: true` and stage/code/count warnings while retaining available current knowledge. Authentication, permission, binding and untyped upstream errors are never silently downgraded.
+
+## Uninstall results
+
+For a user-requested uninstall, inspect `mmx uninstall --dry-run --json` before changing anything. `--dry-run` and `--keep-cli` are uninstall-only flags. `--keep-cli` removes integrations across the same discovered scope as default uninstall; it is not a current-project-only switch. No Brain login or network recall is required. Non-interactive execution requires `--yes`; `--json` alone does not authorize removal.
+
+Uninstall results include `status`, `packageRemoved`, `projects`, `skipped`, `warnings`, `installation`, `scope`, `preserved` and `next`. A project's result can contain `error`, `removed`, `restoredMcp` and a configuration `backup` path. In a preview it includes agents and a configuration fingerprint, not the configuration contents. These results include local paths; they are not the redacted `doctor --support` payload.
+
+| Status | Exit | Meaning |
+| --- | --- | --- |
+| `preview` | 0 | Inspection passed; no changes made |
+| `cancelled` | 0 | Confirmation declined; no changes made |
+| `integrations-removed` | 0 | Cleanup completed with `--keep-cli`; executable retained |
+| `uninstalled` | 0 | Cleanup completed and owning global package entry removal verified; `packageRemoved: true` |
+| `manual` | 1 | Cleanup completed; original installer must remove the retained package |
+| `blocked` | 1 | Inspection or cleanup failed; package was not removed; some projects may already be cleaned |
+| `package-failed` | 1 | Integration cleanup completed, but package removal failed or could not be verified |
+
+Operational errors can also use the regular error format above and exit 1. Do not infer full uninstall from a zero exit alone or rerun the now-removed CLI to verify it. Default uninstall keeps Brain data, bindings, login, runtime receipts and recovery backups. It does not find unrecorded projects, remove every CLI copy/global hook, delete Cloud data or revoke OAuth grants. See the [full uninstall guide](uninstall.md) for scope and manual recovery.

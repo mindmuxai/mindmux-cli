@@ -40,6 +40,7 @@ Want a local Brain without Cloud login? Run `mmx setup --local` instead.
 | `mmx` | Open the interactive menu |
 | `mmx status --online` | Check the connection |
 | `mmx update` | Upgrade the CLI and refresh managed integrations |
+| `mmx uninstall` | Remove recorded connections and uninstall; keep Brain data |
 | `mmx doctor --fix` | Diagnose and repair setup |
 | `mmx switch` | Choose another Brain |
 | `mmx pause` / `mmx resume` | Manually pause/resume automatic memory for testing |
@@ -53,6 +54,7 @@ To start setup again, `mmx clean` resets local integration, binding, local Brain
 ## Documentation
 
 - [Installation](docs/installation.md) — npm, pnpm and requirements.
+- [Full uninstall](docs/uninstall.md) — remove hooks and connections before uninstalling the CLI.
 - [Setup and maintenance](docs/setup.md) — agent trust, upgrades, repair and cleanup.
 - [Brain commands](docs/brain.md) — query, write and index operations.
 - [Agent-assisted installation](docs/agent-install.md) — non-interactive setup for agents.

@@ -105,6 +105,8 @@ Configuration backups are stored under `~/.mindmux-cli/backups/` or `MINDMUX_HOM
 
 `remove` removes setup-managed project integrations while retaining Brain data, binding, login, and unrelated configuration. For integrations installed only with `connect`, use `disconnect`.
 
+For complete package removal, follow the [full uninstall guide](uninstall.md). Remove integrations from every connected project/worktree before uninstalling the executable.
+
 ## Reset for testing
 
 Run `mmx clean` in the project to reset its local MindMux state. The arrow-key confirmation lists the cleanup scope before anything is removed.

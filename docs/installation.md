@@ -41,6 +41,10 @@ mmx setup
 
 `npm install @mindmux/cli` without `-g` installs a project dependency; it does not add a global `mmx` command. For the standard CLI workflow, use the global installation above.
 
+## Uninstall
+
+Run `mmx uninstall` to remove current/recorded project integrations and then the owning global npm/pnpm package, preserving Brain data and login. Use `mmx uninstall --dry-run --json` to preview the scope. Remove unrecorded connect-only integrations first. Follow the [full uninstall guide](uninstall.md) for each connected project/worktree, optional data cleanup and npm/pnpm/mise/source removal.
+
 ## Update
 
 ```bash

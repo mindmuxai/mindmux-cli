@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, realpathSync, rmSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync, rmSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { readJson, writeJson, writeAtomic, ignoreRuntime, homeDir } from './storage.mjs';
@@ -219,4 +219,16 @@ export function inspectIntegrations(root) {
       hookConflicts: inspectHookOwnership(root, agent).conflicts,
       existingBrainMdHook: JSON.stringify(hooks).includes('brain-session-start') };
   });
+}
+
+// Public connect/disconnect must serialize with setup/remove/uninstall. Internal
+// setup transactions already hold this lock and call connect() directly.
+export function connectProject(root, agent, options = {}) {
+  integrationFiles(root, agent); // Validate the agent before creating runtime state.
+  const runtime = join(root, '.mindmux/cli'); guardPath(root, runtime);
+  mkdirSync(runtime, { recursive: true, mode: 0o700 });
+  const lock = join(runtime, 'setup.lock');
+  try { mkdirSync(lock); } catch { throw new Error(`Setup/remove/clean/uninstall is active in ${root}. Finish it before changing integrations.`); }
+  try { return connect(root, agent, options); }
+  finally { rmSync(lock, { recursive: true, force: true }); }
 }

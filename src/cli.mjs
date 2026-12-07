@@ -8,7 +8,7 @@ import { existsSync, rmSync, realpathSync } from 'node:fs';
 import { binding, projectRoot, preferences, mergePreferences, ignoreRuntime, readJson, writeJson, homeDir, serverUrl, DEFAULT_SERVER } from './storage.mjs';
 import { localCommand, withBrain, prepareRootBody } from './brain.mjs';
 import { withCloud, withAuthLock, login, credentialPath } from './cloud.mjs';
-import { connect } from './integrations.mjs';
+import { connectProject } from './integrations.mjs';
 import { runHook } from './hooks.mjs';
 import { recall } from './recall.mjs';
 import { contentHash } from './write-recovery.mjs';
@@ -30,6 +30,7 @@ Setup:
   mmx update --help                        show upgrade, Agent and manual recovery instructions
   mmx status [--online] [--json]            show configuration and observed activity
   mmx switch [--brain-id ID | --local]      choose another Brain; keep login and data
+  mmx uninstall [--dry-run] [--keep-cli]    remove recorded connections, then uninstall; keep Brain/login
   mmx clean [--keep-login] [--yes]           reset local setup and data; keep Cloud data
   mmx remove [--agent NAME]                 remove setup entries; keep data and login
   mmx init --local                          initialize/reuse a local Brain
@@ -149,6 +150,29 @@ export async function main(argv = process.argv.slice(2)) {
     output(schema(pos.slice(1))); return;
   }
   if (flags.version) { console.log(VERSION); return; }
+  if ((flags.help && pos[0] === 'uninstall') || (pos[0] === 'help' && pos[1] === 'uninstall')) {
+    console.log(`mmx uninstall — remove integrations before removing the CLI
+
+  mmx uninstall                       preview scope, confirm, clean recorded projects, uninstall npm/pnpm package
+  mmx uninstall --dry-run --json        inspect scope without changing files
+  mmx uninstall --keep-cli              remove integrations, retain the executable
+  mmx uninstall --yes --json            confirm without a terminal prompt
+  mmx uninstall --manager npm|pnpm      select a manager only if it owns this installation
+
+Brain data, bindings, login, runtime receipts and backups are retained. Cloud data is kept.
+For optional data/login deletion, use the separate documented cleanup steps.
+Each worktree needs cleanup. --keep-cli still covers all recorded projects;
+use mmx remove for setup-managed connections in only the intended project.
+Discovery covers this project and setup projects recorded in this CLI home only.
+Run --keep-cli in unrecorded connect-only projects first. Stop active agents.
+Conflicts block package removal. Migrated independent MCP entries are restored.
+Other installers need manual package removal after cleanup. A manual/blocked/package-failed
+result exits unsuccessfully; completed project cleanup can remain. Preview/cancelled does
+not mean uninstalled. Only uninstalled with packageRemoved=true confirms package removal.
+--yes confirms without a prompt; --json prints structured results. --manager cannot be
+combined with --keep-cli. Restart agents afterwards and check for other CLI copies.
+For optional local data/login deletion and manual recovery, see docs/uninstall.md.`); return;
+  }
   if ((flags.help && pos[0] === 'update') || (pos[0] === 'help' && pos[1] === 'update')) { console.log(UPDATE_HELP); return; }
   if (flags.help || pos[0] === 'help' || (!pos.length && (!process.stdin.isTTY || !process.stderr.isTTY || flags.json || flags.yes))) { console.log(HELP); return; }
   let root;
@@ -163,8 +187,17 @@ export async function main(argv = process.argv.slice(2)) {
     return;
   }
   const [command, action, ...rest] = pos;
+  if (command !== 'uninstall' && (flags['dry-run'] || flags['keep-cli'])) throw usageError('--dry-run and --keep-cli are supported only by mmx uninstall.');
   for (const key of ['title', 'summary', 'source']) {
     if (flags[key] && /[\r\n\0]/.test(flags[key])) throw usageError(`--${key} must be a single line without NUL characters.`);
+  }
+  if (command === 'uninstall') {
+    if (action || rest.length) throw usageError('Run mmx uninstall --help for usage.');
+    const { uninstall, formatUninstall } = await import('./uninstall.mjs');
+    const result = await uninstall(root, flags);
+    if (flags.json) output(result); else console.log(formatUninstall(result));
+    if (['blocked', 'manual', 'package-failed'].includes(result.status)) process.exitCode = 1;
+    return result;
   }
   if (command === 'update') {
     if (action || rest.length) throw usageError('Run mmx update [--check] [--yes] [--json] [--manager npm|pnpm].');
@@ -262,7 +295,7 @@ export async function main(argv = process.argv.slice(2)) {
     output({ initialized: true, binding: binding(root), next: 'mmx connect --agent cursor' }); return;
   }
   if (command === 'connect' || command === 'disconnect') {
-    output(connect(root, need(flags.agent, '--agent'), { remove: command === 'disconnect' })); return;
+    output(connectProject(root, need(flags.agent, '--agent'), { remove: command === 'disconnect' })); return;
   }
   if (command === 'status') {
     const { status, formatStatus } = await import('./status.mjs');

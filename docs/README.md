@@ -7,6 +7,7 @@ Start with `mmx setup` in your project. Use these guides when you need more deta
 | Guide | What you will find |
 | --- | --- |
 | [Installation](installation.md) | Requirements, pnpm/npm source installation, path changes |
+| [Full uninstall](uninstall.md) | Remove project hooks/MCP, preserve or reset data, uninstall packages and recover stale configuration |
 | [Setup and maintenance](setup.md) | Setup options, Codex trust, status, repair, switching, migration and reset |
 | [Agent-assisted installation](agent-install.md) | Non-interactive setup protocol, authorization, user choices and verification |
 | [Cloud login](cloud.md) | Authentication, Workspaces, Projects and explicit binding |
