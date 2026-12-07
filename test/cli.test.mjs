@@ -192,6 +192,7 @@ test('Cloud uses real SDK transport, validates binding, preserves expectedVersio
   let indexAvailable = false;
   let cloudPageVersion = 3;
   let cloudPageBody = 'OAuth with PKCE';
+  let organizationPage;
   let loseWriteReadback = false;
   const server = createServer(async (req, res) => {
     if (req.headers.authorization !== 'Bearer test-access') { res.writeHead(401).end(); return; }
@@ -207,7 +208,13 @@ test('Cloud uses real SDK transport, validates binding, preserves expectedVersio
       register('reindex_brain', { brainId: z.string() }, () => ({ generated: true, body: '# Brain Index' }));
     }
     register('list_pages', { brainId: z.string() }, () => ({ pages: [{ id: 'cloud-auth', title: 'OAuth auth', status: 'active', version: 3, summary: 'OAuth' }] }));
-    register('read_page', { brainId: z.string(), id: z.string() }, () => ({ version: cloudPageVersion, page: { compiledTruth: cloudPageBody } }));
+    register('read_page', { brainId: z.string(), id: z.string() }, args => args.id === 'example-org'
+      ? { version: 1, page: organizationPage }
+      : { version: cloudPageVersion, page: { compiledTruth: cloudPageBody } });
+    register('create_page', { brainId: z.string(), id: z.string(), title: z.string(), category: z.enum(['project', 'concept', 'decision', 'person', 'organization', 'reference']), status: z.enum(['active', 'draft', 'archived']), compiledTruth: z.string(), creationSummary: z.string().optional() }, args => {
+      organizationPage = { frontmatter: { id: args.id, title: args.title, category: args.category, status: args.status }, compiledTruth: args.compiledTruth, timelineRaw: '' };
+      return { version: 1, page: organizationPage };
+    });
     register('search_pages', { brainId: z.string(), query: z.string(), maxResults: z.number().optional() }, () => ({ pages: [] }));
     register('create_project', { workspaceId: z.string(), name: z.string(), description: z.string().optional() }, () => {
       if (failCreate) throw new Error('simulated lost creation response');
@@ -238,6 +245,10 @@ test('Cloud uses real SDK transport, validates binding, preserves expectedVersio
   writeFileSync(join(f.home, 'auth', `${hash}.json`), JSON.stringify({ tokens: { access_token: 'test-access', token_type: 'Bearer' } }));
   await cli(f, ['brain', 'bind', '--brain-id', 'chosen', '--server', url]);
   assert.equal((await cli(f, ['brain', 'list'])).pages[0].id, 'cloud-auth');
+  const org = await cli(f, ['brain', 'create', '--id', 'example-org', '--title', '示例组织', '--category', 'organization', '--source', '用户确认'], '本页验证 Cloud 组织类别。');
+  assert.equal(org.page.frontmatter.category, 'organization');
+  assert.equal(calls.find(call => call.name === 'create_page').args.category, 'organization');
+  assert.equal((await cli(f, ['brain', 'read', 'example-org'])).page.compiledTruth, '本页验证 Cloud 组织类别。');
   assert.equal((await cli(f, ['brain', 'index'])).source, 'page-list-compatibility');
   indexAvailable = true;
   const beforeIndex = calls.length;
@@ -249,10 +260,11 @@ test('Cloud uses real SDK transport, validates binding, preserves expectedVersio
   assert.equal((await cli(f, ['brain', 'update-root', 'background', '--expected-version', 'new'], '# Background\nNew project')).version, 1);
   const creationCall = calls.find(call => call.name === 'update_root_page');
   assert.equal(creationCall.args.expectedVersion, undefined);
-  await cli(f, ['brain', 'update-root', 'background', '--expected-version', 'new'], '# Must not replace existing', { fail: true });
+  const duplicateRoot = await cli(f, ['brain', 'update-root', 'background', '--expected-version', 'new'], '# Must not replace existing\nValid body.', { fail: true });
+  assert.match(duplicateRoot.stderr, /Root already exists/);
   assert.equal((await cli(f, ['brain', 'read-root', 'background'])).version, 1);
   assert.equal((await cli(f, ['brain', 'update-root', 'background', '--expected-version', '1'], '# Background\nUpdated')).version, 2);
-  const invalidVersion = await cli(f, ['brain', 'update-root', 'background', '--expected-version', 'nonsense'], '# Invalid', { fail: true });
+  const invalidVersion = await cli(f, ['brain', 'update-root', 'background', '--expected-version', 'nonsense'], '# Invalid\nValid body.', { fail: true });
   assert.match(invalidVersion.stderr, /positive integer/);
   assert.equal((await cli(f, ['brain', 'update', 'cloud-auth', '--expected-version', '3', '--summary', 'confirmed'], 'Updated')).version, 4);
   assert.equal(calls.find(call => call.name === 'update_compiled_truth').args.brainId, 'chosen');
