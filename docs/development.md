@@ -30,3 +30,12 @@ node scripts/verify-resilient.mjs --brain-id <authorized-test-brain-id> --output
 ```
 
 This creates and archives only uniquely named test Pages in that Brain. A local MCP fault proxy rejects every other Brain and mutations of pre-existing Pages, then injects failures around real upstream operations. Results and local operation receipts remain under the ignored output directory. It creates no Workspace/Project and launches no model. Native subagent execution is a separate opt-in actual-host test; protocol tests alone do not establish host behavior.
+
+## Isolated package-upgrade regression
+
+```sh
+node scripts/verify-update.mjs          # npm and pnpm
+node scripts/verify-update.mjs npm      # one installer
+```
+
+This opt-in network test installs the published 0.1.11 legacy CLI, packs the current source as synthetic candidate versions, and exercises the legacy updater using real global installs in temporary prefixes. It verifies that a failed isolated first candidate preserves legacy entrypoints, forwards the published updater’s real 30-second refresh timeout, and migrates six projects, including a real Git worktree, deletes retired CLI/Node paths, upgrades externally without refresh, removes the external package, and verifies hooks/MCP with an empty PATH before an offline runtime resync. It preserves reports under the printed temporary directory. It never uninstalls the user's CLI, changes host trust or writes Cloud Brain data. Synthetic version numbers are test labels, not published releases.

@@ -1,3 +1,4 @@
+import { runtimeEntry } from '../src/runtime.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
@@ -38,7 +39,7 @@ test('an already-current CLI repairs obsolete launcher paths without reinstallin
   const oldBin = join(f.dir, 'removed-0.1.1/bin/mmx.mjs');
   for (const name of ['.codex/config.toml', '.codex/hooks.json', '.mcp.json', '.claude/settings.local.json', '.mindmux/cli/setup.json', '.mindmux/cli/integrations.json']) {
     const path = join(f.root, name);
-    writeFileSync(path, readFileSync(path, 'utf8').replaceAll(CLI_BIN, oldBin));
+    writeFileSync(path, readFileSync(path, 'utf8').replaceAll(runtimeEntry(), oldBin));
   }
   const result = await update(f.root, {}, { check: async () => current,
     detect: async () => { throw new Error('Must not reinstall or detect package manager'); },
@@ -46,7 +47,7 @@ test('an already-current CLI repairs obsolete launcher paths without reinstallin
   assert.equal(result.status, 'current'); assert.equal(result.refresh.refreshed, true);
   for (const name of ['.codex/config.toml', '.codex/hooks.json', '.mcp.json', '.claude/settings.local.json']) {
     const content = readFileSync(join(f.root, name), 'utf8');
-    assert.ok(content.includes(CLI_BIN)); assert.ok(!content.includes(oldBin));
+    assert.ok(content.includes(runtimeEntry())); assert.ok(!content.includes(oldBin));
   }
   assert.equal(readFileSync(join(f.root, '.mindmux/preferences.json'), 'utf8'), prefs);
   assert.equal(readFileSync(join(f.root, 'brain/index.md'), 'utf8'), brain);

@@ -151,7 +151,9 @@ mmx setup -agent --agent codex
 | Conflict/error | Follow recovery information. Obtain consent for `--migrate`; preserve unrelated integrations and host policy. `--local` requires the user's choice. |
 | Ready | Check `installed`, MCP connection/recall and `mmx doctor --online --json`; report warnings. The user must restart the host and approve trust prompts (Codex: `/hooks`). Configuration alone does not prove hook execution. |
 
-For requested upgrades, inspect `mmx update --help`, run `mmx update --check --json`, then `mmx update --yes --json`. Keep the original installation manager and inspect every project's refresh result. Manual npm/pnpm upgrades need `mmx update --refresh-integrations`. Do not replace source installations or add a second global copy to bypass an error. Restart affected agents. `clean` is a local reset, not an upgrade: it removes local integration/binding/data and, by default, CLI login; Cloud data remains.
+For a first migration from legacy releases such as 0.1.11, use an isolated runtime-capable release before replacing the global package: `npx --yes --package=@mindmux/cli@latest mmx update --refresh-integrations --json`. Confirm `runtimeReady: true`, no warnings and the intended per-project results; on failure, keep the original package and resolve the error. Repeat in unrecorded projects. The legacy package itself cannot perform this migration.
+
+After migration, for requested upgrades, inspect `mmx update --help`, run `mmx update --check --json`, then `mmx update --yes --json`. Keep the original installation manager and inspect every project's refresh result. Manual npm/pnpm upgrades need `mmx update --refresh-integrations`. Do not replace source installations or add a second global copy to bypass an error. Restart affected agents. `clean` is a local reset, not an upgrade: it removes local integration/binding/data and, by default, CLI login; Cloud data remains.
 
 ## Requested uninstall
 

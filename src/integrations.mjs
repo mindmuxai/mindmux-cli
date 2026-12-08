@@ -1,9 +1,11 @@
+import { acquireProjectLock } from './project-lock.mjs';
 import { existsSync, readFileSync, realpathSync, rmSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { readJson, writeJson, writeAtomic, ignoreRuntime, homeDir } from './storage.mjs';
+import { readJson, writeJson, writeAtomic, removeFile, ignoreRuntime, homeDir } from './storage.mjs';
 import { guardPath } from './host-config.mjs';
 import { inspectHookAvailability, requireHooksAvailable } from './hook-availability.mjs';
+import { ensureRuntime, runtimeEntry, inspectRuntime } from './runtime.mjs';
 import { MEMORY_POLICY } from './agent-policy.mjs';
 
 export const CLI_BIN = fileURLToPath(new URL('../bin/mmx.mjs', import.meta.url));
@@ -32,7 +34,7 @@ export function integrationFiles(root, agent) {
     : { rules: join(root, 'AGENTS.md'), hooks: join(root, '.codex/hooks.json') };
 }
 export function agentGuidance(root) {
-  const command = `env ${shellQuote("MINDMUX_HOME=" + homeDir())} ${shellQuote(process.execPath)} ${shellQuote(CLI_BIN)} --project ${shellQuote(root)}`;
+  const command = `MINDMUX_HOME=${shellQuote(homeDir())} ${shellQuote(runtimeEntry())} --project ${shellQuote(root)}`;
   return `MindMux Project Brain
 
 ${MEMORY_POLICY}
@@ -58,9 +60,9 @@ Results are JSON. Pipe create/update bodies through stdin from a UTF-8 file or q
 Use an authenticated MCP only for the same bound brainId shown by \`brain status\`. For token-bearing reviews, use the CLI or bound mindmux_brain facade; raw Cloud tools cannot supply verified-write evidence. Another local Brain guide's file commands do not override this binding.
 `;
 }
-function definitions(root, agent, { home = homeDir(), node = process.execPath, bin = CLI_BIN } = {}) {
+function definitions(root, agent, { home = homeDir(), node, bin = runtimeEntry() } = {}) {
   root = realpathSync(root);
-  const prefix = `env ${shellQuote("MINDMUX_HOME=" + home)} ${shellQuote(node)} ${shellQuote(bin)} --project ${shellQuote(root)} hook --agent ${agent}`;
+  const prefix = `${node ? "env " + shellQuote("MINDMUX_HOME=" + home) + " " + shellQuote(node) : "MINDMUX_HOME=" + shellQuote(home)} ${shellQuote(bin)} --project ${shellQuote(root)} hook --agent ${agent}`;
   if (agent === 'cursor') return Object.fromEntries([
     ['sessionStart', 'session-start'], ['beforeSubmitPrompt', 'prompt'], ['preToolUse', 'pre-tool'], ['stop', 'stop'],
   ].map(([event, operation]) => [event, [{ command: `${prefix} ${operation}`, ...(event === 'stop' ? { loop_limit: 1 } : {}) }]]));
@@ -88,6 +90,9 @@ function ownedCommands(root, agent, manifest) {
     && typeof launcher.command === 'string' && typeof args[0] === 'string') {
     known.push(...Object.values(definitions(root, agent, { node: launcher.command, bin: args[0], home: launcher.env?.MINDMUX_HOME || homeDir() })).flat().flatMap(commandsOf));
   }
+  if (Array.isArray(args) && args.length === 4 && args[0] === '--project' && args[1] === realpathSync(root) && args[2] === 'mcp' && args[3] === 'serve') {
+    known.push(...Object.values(definitions(root, agent, { bin: launcher.command, home: launcher.env?.MINDMUX_HOME || homeDir() })).flat().flatMap(commandsOf));
+  }
   return new Set([...(manifest[agent]?.commands || []), ...known]);
 }
 
@@ -103,7 +108,7 @@ function withoutOwnedCommands(items, owned) {
 
 // Recognizing a historical shape is enough to report a conflict, never enough
 // to delete a command whose ownership cannot be established.
-const looksManaged = command => /(?:mmx|mindmux)\.mjs['"]?\s+--project\s/.test(command)
+const looksManaged = command => /(?:mmx|mindmux)(?:\.mjs)?['"]?\s+--project\s/.test(command)
   && /\shook --agent (?:codex|claude-code|cursor) (?:session-start|prompt|pre-tool|stop|interrupt)(?:\s|$)/.test(command);
 export function inspectHookOwnership(root, agent) {
   const files = integrationFiles(root, agent);
@@ -132,7 +137,7 @@ export function discoverHookAgents(root) {
   return AGENTS.filter(agent => { const state = requireHookOwnership(root, agent); return state.recognized; });
 }
 
-export function connect(root, agent, { remove = false, availability } = {}) {
+export function connect(root, agent, { remove = false, availability, runtimePrepared = false } = {}) {
   const files = integrationFiles(root, agent);
   for (const path of Object.values(files)) guardPath(root, path);
   const manifestPath = join(root, '.mindmux/cli/integrations.json');
@@ -143,6 +148,7 @@ export function connect(root, agent, { remove = false, availability } = {}) {
   let text = existsSync(files.rules) ? readFileSync(files.rules, 'utf8') : '';
   // Recognize an empty skeleton left by v0.1's old uninstaller as well as owned rules.
   if (agent === 'cursor' && text && !text.includes(BEGIN) && !text.includes(CURSOR_OWNER) && text.trim() !== CURSOR_HEADER.trim()) throw new Error(`Refusing to overwrite foreign rule: ${files.rules}`);
+  if (!remove && !runtimePrepared) ensureRuntime();
   const originalText = text;
   text = managedBlock(text, remove || agent !== 'cursor' ? '' : agentGuidance(root));
   let removeRule = false;
@@ -184,18 +190,18 @@ export function connect(root, agent, { remove = false, availability } = {}) {
       if (!settings.hooks[event].length) delete settings.hooks[event];
     }
   }
-  if (removeRule) rmSync(files.rules, { force: true });
+  if (removeRule) removeFile(files.rules);
   else if (text !== originalText || agent === 'cursor') {
-    if (agent !== 'cursor' && !text.trim()) rmSync(files.rules, { force: true });
+    if (agent !== 'cursor' && !text.trim()) removeFile(files.rules);
     else writeAtomic(files.rules, text);
   }
   if (legacy) {
     if (Object.keys(legacy).length) writeJson(files.legacyHooks, legacy);
-    else rmSync(files.legacyHooks, { force: true });
+    else removeFile(files.legacyHooks);
   }
   if (settings) writeJson(files.hooks, settings);
   if (remove) delete manifest[agent];
-  else manifest[agent] = { installedAt: new Date().toISOString(), bin: CLI_BIN, node: process.execPath,
+  else manifest[agent] = { installedAt: new Date().toISOString(), bin: runtimeEntry(), runtime: true,
     commands: Object.values(defs).flat().map(commandOf), mode: 'hooks' };
   writeJson(manifestPath, manifest);
   ignoreRuntime(root, !remove ? agent === 'codex' ? ['/.codex/hooks.json'] : agent === 'claude-code' ? ['/.claude/settings.local.json'] : [] : []);
@@ -211,11 +217,11 @@ export function inspectIntegrations(root) {
     const hooks = files.hooks ? readJson(files.hooks, {}).hooks || {} : {};
     const actualCommands = Object.values(hooks).filter(Array.isArray).flat().flatMap(commandsOf);
     const expected = Object.values(definitions(root, agent)).flat().map(commandOf);
-    return { agent, mode: installed.mode, rulesRequired: agent === 'cursor', rulesPresent: text.includes(BEGIN) && text.includes(END),
+    return { agent, runtimeManaged: installed.runtime === true && installed.bin === runtimeEntry(), mode: installed.mode, rulesRequired: agent === 'cursor', rulesPresent: text.includes(BEGIN) && text.includes(END),
       guidanceReady: agent === 'cursor' ? text.includes(BEGIN) && text.includes(END) : !text.includes(BEGIN),
       hookCommandsPresent: installed.commands.length > 0 && installed.commands.every(command => actualCommands.includes(command))
         && expected.every(command => actualCommands.includes(command)),
-      executablePresent: existsSync(installed.bin) && existsSync(installed.node),
+      executablePresent: (installed.runtime ? installed.bin === runtimeEntry() && inspectRuntime().ready : existsSync(installed.bin) && existsSync(installed.node)),
       hookConflicts: inspectHookOwnership(root, agent).conflicts,
       existingBrainMdHook: JSON.stringify(hooks).includes('brain-session-start') };
   });
@@ -227,8 +233,7 @@ export function connectProject(root, agent, options = {}) {
   integrationFiles(root, agent); // Validate the agent before creating runtime state.
   const runtime = join(root, '.mindmux/cli'); guardPath(root, runtime);
   mkdirSync(runtime, { recursive: true, mode: 0o700 });
-  const lock = join(runtime, 'setup.lock');
-  try { mkdirSync(lock); } catch { throw new Error(`Setup/remove/clean/uninstall is active in ${root}. Finish it before changing integrations.`); }
+  const release = acquireProjectLock(root);
   try { return connect(root, agent, options); }
-  finally { rmSync(lock, { recursive: true, force: true }); }
+  finally { release(); }
 }

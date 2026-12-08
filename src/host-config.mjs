@@ -4,7 +4,7 @@ import { homedir } from 'node:os';
 import { isDeepStrictEqual } from 'node:util';
 import { parse, stringify } from 'smol-toml';
 import { readJson, homeDir, preferences, DEFAULT_SERVER } from './storage.mjs';
-import { CLI_BIN } from './integrations.mjs';
+import { runtimeEntry, launcherPresent } from './runtime.mjs';
 
 const plain = value => value === undefined ? undefined : JSON.parse(JSON.stringify(value));
 const same = (a, b) => isDeepStrictEqual(plain(a), plain(b));
@@ -18,7 +18,7 @@ export function guardPath(root, path) {
   }
 }
 export function launcher(root) {
-  return { command: process.execPath, args: [CLI_BIN, '--project', root, 'mcp', 'serve'], env: { MINDMUX_HOME: homeDir() } };
+  return { command: runtimeEntry(), args: ['--project', root, 'mcp', 'serve'], env: { MINDMUX_HOME: homeDir() } };
 }
 function block(text, content) {
   const starts = text.split(BEGIN).length - 1, ends = text.split(END).length - 1;
@@ -48,6 +48,7 @@ export function planHost(root, agent, previous, { migrate = false, remove = fals
   const state = hostState(root, agent), desired = launcher(root);
   const { data, key, entry, name, path } = state;
   if (previous && !same(entry, previous.installed) && !(repair && entry === undefined)) throw new Error(`MindMux MCP entry changed outside the installer: ${path}. Preserve or repair it before continuing.`);
+  if (!previous && entry && same(entry, desired)) throw new Error(`MCP ownership record is missing for ${path}. Restore setup.json from its configuration backup before retrying; existing CLI transport cannot be treated as an original connection.`);
   if (!previous && entry && !same(entry, desired)) {
     if (!migrate || typeof entry.url !== 'string') throw new Error(`Existing ${name} MCP entry in ${path}. Use --migrate to explicitly replace a remote entry; it will be backed up.`);
   }
@@ -100,8 +101,8 @@ export function inspectMcp(root) {
     try {
       const state = hostState(root, agent);
       const configured = same(state.entry, saved.installed) && Object.keys(saved.suppressed || {}).every(id => same(state.data[state.key]?.[id], { enabled: false }));
-      return { agent, name: state.name, path: state.path, configured,
-        executablePresent: existsSync(saved.installed.command) && existsSync(saved.installed.args[0]),
+      return { agent, runtimeManaged: saved.installed.command === runtimeEntry(), name: state.name, path: state.path, configured,
+        executablePresent: launcherPresent(saved.installed),
         projectDisabledRemoteServers: Object.keys(saved.suppressed || {}) };
     } catch (error) { return { agent, configured: false, error: error.message }; }
   });

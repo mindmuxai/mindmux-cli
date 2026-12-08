@@ -1,3 +1,5 @@
+import { acquireProjectLock, recoverPendingProject } from './project-lock.mjs';
+import { acquireProcessLock } from './process-lock.mjs';
 import { existsSync, mkdirSync, rmSync, lstatSync, rmdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { homeDir } from './storage.mjs';
@@ -9,7 +11,7 @@ import { createSetupPrompts } from './prompts.mjs';
 import { usageError } from './errors.mjs';
 
 const SCOPE_NOTE = 'Discovery covers this project and setup projects recorded in this CLI home, not the whole filesystem. Run uninstall --keep-cli in any unrecorded connect-only projects before removing the package.';
-const PRESERVED = 'Brain data, bindings, CLI login, runtime receipts, recovery backups and Cloud data are kept.';
+const PRESERVED = 'Brain data, bindings, CLI login, runtime receipts, the shared integration runtime, recovery backups and Cloud data are kept.';
 const NEXT = 'Restart affected agents/MCP services and check their hook/MCP lists. See docs/uninstall.md for optional data/login cleanup and manual installation removal.';
 const sameInstallation = (a, b) => a.kind === 'global' && b.kind === 'global' && a.manager === b.manager && a.path === b.path && a.globalRoot === b.globalRoot;
 
@@ -35,7 +37,11 @@ export async function uninstall(root, flags = {}, dependencies = {}) {
   const installation = flags['keep-cli'] ? { kind: 'retained' } : await detect({ run, manager: flags.manager });
   const discovered = discover();
   const projects = discovered.projects.map(project => {
-    try { return inspect(project); }
+    try {
+      if (flags['dry-run'] && existsSync(join(project, '.mindmux/cli/transaction.json'))) throw new Error('An interrupted configuration transaction needs recovery. Rerun uninstall without --dry-run, or run mmx update --refresh-integrations first.');
+      if (!flags['dry-run']) recoverPendingProject(project);
+      return inspect(project);
+    }
     catch (error) { return { project, error: error.message }; }
   });
   const report = { status: 'preview', packageRemoved: false, installation, projects,
@@ -58,14 +64,15 @@ export async function uninstall(root, flags = {}, dependencies = {}) {
   }
   mkdirSync(home, { recursive: true, mode: 0o700 });
   const lock = join(home, 'update.lock');
-  try { mkdirSync(lock); } catch { throw new Error('Another update/uninstall is active. Wait for it to finish.'); }
+  const releaseUpdate = acquireProcessLock(lock);
+  if (!releaseUpdate) throw new Error('Another update/uninstall is active. Wait for it to finish.');
   const locks = [], createdDirectories = [];
   const release = () => {
-    for (const path of locks.reverse()) rmSync(path, { recursive: true, force: true });
+    for (const unlock of locks.reverse()) unlock();
     for (const path of createdDirectories) {
       try { rmdirSync(path); } catch { /* Empty-directory cleanup is best effort; never remove retained state. */ }
     }
-    rmSync(lock, { recursive: true, force: true });
+    releaseUpdate();
   };
   const interrupt = () => process.exit(130), terminate = () => process.exit(143);
   process.once('exit', release); process.on('SIGINT', interrupt); process.on('SIGTERM', terminate);
@@ -79,9 +86,7 @@ export async function uninstall(root, flags = {}, dependencies = {}) {
       if (!existsSync(parent)) createdDirectories.unshift(parent);
       if (!existsSync(runtime)) createdDirectories.unshift(runtime);
       mkdirSync(runtime, { recursive: true, mode: 0o700 });
-      const path = join(runtime, 'setup.lock');
-      try { mkdirSync(path); } catch { throw new Error(`Setup/remove/clean is active in ${project.project}. Finish it before uninstalling.`); }
-      locks.push(path);
+      locks.push(acquireProjectLock(project.project));
     }
     for (const project of projects) {
       if (JSON.stringify(inspect(project.project)) !== JSON.stringify(project)) throw new Error(`Configuration changed in ${project.project}. Run uninstall again.`);

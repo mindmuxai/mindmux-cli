@@ -1,3 +1,7 @@
+import { planLegacyHookRemoval, applyLegacyHookRemoval } from './legacy-hook-migration.mjs';
+import { acquireProjectLock } from './project-lock.mjs';
+import { beginFileTransaction } from './file-transaction.mjs';
+import { ensureRuntime } from './runtime.mjs';
 import { CliError, errorResult } from './errors.mjs';
 import { existsSync, readFileSync, mkdirSync, rmSync, statSync, chmodSync } from 'node:fs';
 import { join, basename } from 'node:path';
@@ -56,27 +60,28 @@ function snapshot(root, paths) {
     return { path, content: existsSync(path) ? readFileSync(path, 'utf8') : null, mode: existsSync(path) ? statSync(path).mode & 0o777 : null };
   });
 }
-function restore(files) {
-  for (const file of [...files].reverse()) {
-    if (file.content === null) rmSync(file.path, { force: true });
-    else { writeAtomic(file.path, file.content); chmodSync(file.path, file.mode); }
-  }
-}
 async function transaction(root, files, run) {
+  for (const file of files) {
+    guardPath(root, file.path);
+    const current = existsSync(file.path) ? readFileSync(file.path, 'utf8') : null;
+    if (current !== file.content) throw new Error(`Configuration changed during preparation: ${file.path}. Retry without overwriting the external edit.`);
+  }
   const backup = join(homeDir(), 'backups', createHash('sha256').update(root).digest('hex'), `${Date.now()}-${randomUUID()}.json`);
   writeJson(backup, { project: root, createdAt: new Date().toISOString(), files });
+  const journal = beginFileTransaction(root, files, backup);
   const interrupted = () => {
-    try { restore(files); } catch (error) { console.error(`Interrupted setup rollback failed: ${error.message}. Backup: ${backup}`); }
+    try { journal.rollback(); } catch (error) { console.error(`Interrupted setup rollback failed: ${error.message}. Backup: ${backup}`); }
   };
-  process.once('exit', interrupted);
+  process.prependOnceListener('exit', interrupted);
   try {
-    const result = await run();
+    const result = await journal.run(run);
+    const completion = journal.commit();
     process.removeListener('exit', interrupted);
-    return { ...result, backup };
+    return { ...result, backup, ...(completion.cleanupPending ? { cleanupPending: true, warnings: [...(result.warnings || []), 'Configuration committed; private journal cleanup is pending. Restore CLI home permissions and retry.'] } : {}) };
   }
   catch (error) {
     process.removeListener('exit', interrupted);
-    try { restore(files); } catch (rollback) { throw new Error(`${error.message}; rollback failed: ${rollback.message}. Backup: ${backup}`); }
+    try { journal.rollback(); } catch (rollback) { throw new Error(`${error.message}; rollback failed: ${rollback.message}. Backup: ${backup}`); }
     throw new Error(`${error.message} Project configuration restored. Backup: ${backup}`);
   }
 }
@@ -112,12 +117,12 @@ export function planRepair(root) {
     note: 'Brain binding and data are kept. Cloud validation may require browser login. Restart the selected agents after repair.' };
 }
 // Refresh only entries already owned by this CLI. No login, discovery or Brain writes.
-export async function refreshIntegrations(root) {
+export async function refreshIntegrations(root, { runtimePrepared = false } = {}) {
   const runtime = join(root, '.mindmux/cli'); guardPath(root, runtime);
   if (!existsSync(runtime)) return { refreshed: false, agents: [] };
-  const lock = join(runtime, 'setup.lock');
-  try { mkdirSync(lock); } catch { throw new Error('Another setup/remove/refresh is active. Retry after it finishes.'); }
-  const cleanup = () => rmSync(lock, { recursive: true, force: true });
+  const cleanup = acquireProjectLock(root);
+  const interrupt = () => process.exit(130), terminate = () => process.exit(143);
+  process.on('SIGINT', interrupt); process.on('SIGTERM', terminate);
   process.once('exit', cleanup);
   try {
     const manifest = readJson(setupPath(root), {});
@@ -126,12 +131,13 @@ export async function refreshIntegrations(root) {
     const agents = [...new Set([...setupAgents, ...Object.keys(integrations)])];
     if (!agents.length) return { refreshed: false, agents: [] };
     if (agents.some(agent => !AGENTS.includes(agent)) || setupAgents.some(agent => !supported.includes(agent))) throw new Error('Unknown managed agent. Inspect the installation before refreshing.');
+    if (!runtimePrepared) ensureRuntime();
     const plans = preflight(root, setupAgents, manifest, false, false, true);
     const paths = [setupPath(root), join(runtime, 'integrations.json'), join(root, '.gitignore'),
       ...agents.flatMap(agent => Object.values(integrationFiles(root, agent))), ...plans.map(({ plan }) => plan.path)];
     const files = snapshot(root, [...new Set(paths)]);
     return await transaction(root, files, async () => {
-      for (const agent of agents) connect(root, agent);
+      for (const agent of agents) connect(root, agent, { runtimePrepared: true });
       for (const { agent, plan } of plans) {
         writeAtomic(plan.path, plan.content);
         manifest.agents[agent] = plan.record;
@@ -140,6 +146,7 @@ export async function refreshIntegrations(root) {
       return { refreshed: true, agents };
     });
   } finally {
+    process.removeListener('SIGINT', interrupt); process.removeListener('SIGTERM', terminate);
     process.removeListener('exit', cleanup); cleanup();
   }
 }
@@ -173,9 +180,7 @@ export async function setup(root, flags = {}, dependencies = {}) {
   const cloud = dependencies.cloud || withCloud;
   const runtime = join(root, '.mindmux/cli'); guardPath(root, runtime);
   mkdirSync(runtime, { recursive: true, mode: 0o700 });
-  const lock = join(runtime, 'setup.lock');
-  try { mkdirSync(lock); } catch { throw new Error(`Another setup/remove is active. If it crashed, remove ${lock}.`); }
-  const cleanup = () => rmSync(lock, { recursive: true, force: true });
+  const cleanup = acquireProjectLock(root);
   const interrupt = () => process.exit(130), terminate = () => process.exit(143);
   process.on('SIGINT', interrupt); process.on('SIGTERM', terminate);
   process.once('exit', cleanup);
@@ -300,6 +305,8 @@ export async function setup(root, flags = {}, dependencies = {}) {
     // Do not roll back over edits made during browser authorization or selection.
     for (const file of files) if ((existsSync(file.path) ? readFileSync(file.path, 'utf8') : null) !== file.content) throw new Error(`Configuration changed during setup: ${file.path}. Rerun setup.`);
     step('Installing project integrations');
+    ensureRuntime();
+    const legacyPlans = migrate ? new Map(agents.map(agent => [agent, planLegacyHookRemoval(root, agent)])) : new Map();
     return await transaction(root, files, async () => {
       if (flags.local) {
         // Local Brain data survives a configuration rollback and is never deleted by remove.
@@ -309,8 +316,8 @@ export async function setup(root, flags = {}, dependencies = {}) {
         }
       } else mergePreferences(root, { cloudBrain: { enabled: true, ...selected }, mindmuxCli: { ...preferences(root).mindmuxCli, server } });
       for (const { agent, plan } of plans) {
-        if (migrate) localCommand(root, ['uninstall-hooks', '--agent', agent]);
-        connect(root, agent, { availability: agent === 'codex' ? codexHooks : undefined });
+        if (migrate) applyLegacyHookRemoval(legacyPlans.get(agent));
+        connect(root, agent, { availability: agent === 'codex' ? codexHooks : undefined, runtimePrepared: true });
         writeAtomic(plan.path, plan.content);
       }
       const next = { ...manifest, agents: { ...manifest.agents }, created, updatedAt: new Date().toISOString() };
@@ -342,13 +349,16 @@ export async function setup(root, flags = {}, dependencies = {}) {
 }
 
 export async function removeSetup(root, flags = {}, { lockHeld = false } = {}) {
+  const cleanup = lockHeld ? () => {} : acquireProjectLock(root);
+  process.once('exit', cleanup);
+  try { return await removeSetupLocked(root, flags); } finally { process.removeListener('exit', cleanup); cleanup(); }
+}
+async function removeSetupLocked(root, flags) {
   const manifest = readJson(setupPath(root), {});
   const agents = agentsFrom(flags.agent || Object.keys(manifest.agents || {}).join(','));
   if (!agents.length) return { removed: [], note: 'No setup-managed integrations. Existing connect-only integrations can be removed with disconnect.' };
   const runtime = join(root, '.mindmux/cli'); guardPath(root, runtime); mkdirSync(runtime, { recursive: true });
-  const lock = join(runtime, 'setup.lock');
-  try { if (!lockHeld) mkdirSync(lock); } catch { throw new Error(`Another setup/remove is active: ${lock}`); }
-  const cleanup = () => { if (!lockHeld) rmSync(lock, { recursive: true, force: true }); };
+  const cleanup = () => {};
   const interrupt = () => process.exit(130), terminate = () => process.exit(143);
   process.on('SIGINT', interrupt); process.on('SIGTERM', terminate); process.once('exit', cleanup);
   try {
@@ -389,6 +399,7 @@ export function planUninstallProject(root) {
   for (const agent of supported) {
     const state = hostState(root, agent), args = state.entry?.args;
     if (!manifest.agents?.[agent] && (state.text.includes('# BEGIN mindmux-cli MCP') ||
+      (Array.isArray(args) && args.length === 4 && args[0] === '--project' && args[2] === 'mcp' && args[3] === 'serve') ||
       (Array.isArray(args) && args.length === 5 && args[1] === '--project' && typeof args[2] === 'string' && args[3] === 'mcp' && args[4] === 'serve'))) {
       throw new Error(`MCP ownership record is missing for ${state.path}. Restore setup.json from its configuration backup before uninstalling.`);
     }

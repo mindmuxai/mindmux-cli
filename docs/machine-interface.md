@@ -76,3 +76,7 @@ Uninstall results include `status`, `packageRemoved`, `projects`, `skipped`, `wa
 | `package-failed` | 1 | Integration cleanup completed, but package removal failed or could not be verified |
 
 Operational errors can also use the regular error format above and exit 1. Do not infer full uninstall from a zero exit alone or rerun the now-removed CLI to verify it. Default uninstall keeps Brain data, bindings, login, runtime receipts and recovery backups. It does not find unrecorded projects, remove every CLI copy/global hook, delete Cloud data or revoke OAuth grants. See the [full uninstall guide](uninstall.md) for scope and manual recovery.
+
+## Partial upgrade results
+
+`mmx update --yes --json` can return `status: "updated"` after the package installation succeeds while some connections fail to refresh. Inspect `warnings` and every `refresh.projects` entry before reporting success. A nonzero refresh-child exit with a valid report retains the per-project results and adds `refresh.execution` with `succeeded: false`, an available exit code/signal, and `interrupted`. Even if every reported project says refreshed, an interrupted child is not a completed refresh. Empty, truncated or invalid reports are not presented as successful structured results; they produce recovery warnings instead. The offline refresh command itself continues to exit nonzero when it has warnings.

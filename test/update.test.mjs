@@ -1,3 +1,4 @@
+import { runtimeEntry } from '../src/runtime.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, symlinkSync, rmSync, existsSync } from 'node:fs';
@@ -5,7 +6,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { checkUpdate, detectInstallation, notifyUpdate, update, formatUpdate } from '../src/update.mjs';
+import { checkUpdate, detectInstallation, notifyUpdate, update, formatUpdate, runCommand } from '../src/update.mjs';
 import { runMenu } from '../src/menu.mjs';
 import { refreshIntegrations, setup } from '../src/setup.mjs';
 import { connect } from '../src/integrations.mjs';
@@ -161,7 +162,8 @@ test('offline refresh preserves Brain, credentials and foreign configuration wit
   assert.equal(readFileSync(join(f.home, 'auth/credentials.json'), 'utf8'), auth);
   assert.equal(readFileSync(join(f.root, 'brain/index.md'), 'utf8'), original);
   assert.equal(readJson(foreign).mcpServers.other.command, 'foreign');
-  assert.equal(readJson(foreign).mcpServers.mindmux.args[0], new URL('../bin/mmx.mjs', import.meta.url).pathname);
+  assert.equal(readJson(foreign).mcpServers.mindmux.command, runtimeEntry());
+  assert.deepEqual(readJson(foreign).mcpServers.mindmux.args, ['--project', f.root, 'mcp', 'serve']);
   const run = promisify(execFile);
   const child = await run(process.execPath, [new URL('../bin/mmx.mjs', import.meta.url).pathname, '--project', f.root, 'update', '--refresh-integrations', '--json'], { env: { ...process.env, MINDMUX_HOME: f.home } });
   assert.equal(JSON.parse(child.stdout).refreshed, true);
@@ -246,4 +248,53 @@ test('support diagnostics never check the registry or write notifier output in a
   }
   assert.equal(checks, 0);
   assert.equal(output, '');
+});
+
+test('an interrupted updater owner is recovered without deleting a live or unowned lock', async t => {
+  const f = fixture(t), lock = join(f.home, 'update.lock'); mkdirSync(lock, { recursive: true });
+  writeFileSync(join(lock, '2147483647-00000000-0000-0000-0000-000000000000.owner'), '');
+  const result = await update(f.root, { json: true }, { home: f.home, check: async () => ({ current: '0.1.11', latest: '0.1.11', available: false }), refresh: async () => ({ refreshed: false, warnings: [] }) });
+  assert.equal(result.status, 'current'); assert.equal(existsSync(lock), false);
+  mkdirSync(lock); writeFileSync(join(lock, `${process.pid}-00000000-0000-0000-0000-000000000000.owner`), '');
+  await assert.rejects(update(f.root, { json: true }, { home: f.home, check: async () => ({ available: false }) }), /Another update/);
+});
+
+
+test('nonzero refresh preserves one-success/one-failure JSON and execution status', async t => {
+  const f = fixture(t), { deps } = updateDependencies(f);
+  const partial = { refreshed: true, projects: [
+    { project: join(f.dir, 'good'), refreshed: true, status: 'refreshed' },
+    { project: join(f.dir, 'conflict'), refreshed: false, status: 'failed', error: 'foreign edit' },
+  ], skipped: [], warnings: ['conflict needs repair'] };
+  const child = join(f.dir, 'refresh-child.mjs');
+  writeFileSync(child, `console.log(${JSON.stringify(JSON.stringify(partial))});process.exit(1);`);
+  const report = await update(f.root, { yes: true, json: true }, { ...deps, run: (name, args, options) => args.includes('--refresh-integrations') ? runCommand(process.execPath, [child], options) : deps.run(name, args) });
+  assert.equal(report.status, 'updated');
+  assert.deepEqual(report.refresh.projects, partial.projects);
+  assert.equal(report.refresh.execution.succeeded, false); assert.equal(report.refresh.execution.exitCode, 1);
+  assert.ok(report.warnings.includes('conflict needs repair'));
+  assert.match(formatUpdate(report), /good/); assert.match(formatUpdate(report), /could not be refreshed/);
+});
+
+test('empty, truncated and wrong-shaped failure output never masquerade as refresh results', async t => {
+  for (const stdout of ['', '{"refreshed":true', '{"refreshed":true,"projects":"invalid"}', 'null']) {
+    const f = fixture(t), { deps } = updateDependencies(f);
+    const report = await update(f.root, { yes: true, json: true }, { ...deps, run: async (name, args) => {
+      if (args.includes('--refresh-integrations')) throw Object.assign(new Error('refresh failed'), { stdout, code: 1 });
+      return deps.run(name, args);
+    } });
+    assert.equal(report.refresh, undefined); assert.ok(report.warnings.length > 0);
+  }
+});
+
+test('valid output from an interrupted refresh remains explicitly incomplete', async t => {
+  const f = fixture(t), { deps } = updateDependencies(f);
+  const partial = { refreshed: true, projects: [{ project: f.root, refreshed: true }], warnings: [] };
+  const report = await update(f.root, { yes: true, json: true }, { ...deps, run: async (name, args) => {
+    if (args.includes('--refresh-integrations')) throw Object.assign(new Error('timed out'), { stdout: JSON.stringify(partial), killed: true, signal: 'SIGTERM' });
+    return deps.run(name, args);
+  } });
+  assert.deepEqual(report.refresh.projects, partial.projects);
+  assert.equal(report.refresh.execution.interrupted, true); assert.equal(report.refresh.execution.succeeded, false);
+  assert.equal(report.refresh.execution.signal, 'SIGTERM'); assert.ok(report.refresh.warnings.length > 0);
 });
