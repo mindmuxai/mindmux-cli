@@ -53,7 +53,7 @@ test('dry-run is read-only; cleanup covers setup, connect-only Cursor and record
     assert.ok(existsSync(join(root, '.mindmux/preferences.json')));
     assert.equal(JSON.parse(readFileSync(join(root, '.mcp.json'))).mcpServers?.mindmux, undefined);
     const own = JSON.parse(readFileSync(join(root, '.codex/hooks.json')));
-    assert.ok(!JSON.stringify(own).includes('mmx.mjs'));
+    assert.ok(!JSON.stringify(own).includes('/runtime/mmx'));
   }
   assert.match(readFileSync(hooksPath, 'utf8'), /keep-foreign/);
   assert.ok(existsSync(join(f.home, 'auth/test.json')));
@@ -183,10 +183,10 @@ test('human output summarizes missing history and large project lists', () => {
 test('real npm self-uninstall in an isolated global prefix removes the executable package after cleaning hooks', async t => {
   const f = fixture(t), prefix = join(f.dir, 'isolated-npm'), packageRoot = join(prefix, 'lib/node_modules/@mindmux/cli');
   mkdirSync(packageRoot, { recursive: true });
-  for (const folder of ['src', 'bin']) cpSync(join(repo, folder), join(packageRoot, folder), { recursive: true });
+  for (const folder of ['src', 'bin', 'skills', 'docs']) cpSync(join(repo, folder), join(packageRoot, folder), { recursive: true });
   rmSync(join(packageRoot, 'node_modules'), { recursive: true, force: true });
   symlinkSync(join(repo, 'node_modules'), join(packageRoot, 'node_modules'));
-  put(join(packageRoot, 'package.json'), { name: '@mindmux/cli', version: '0.1.10', type: 'module', bin: { mmx: 'bin/mmx.mjs' } });
+  put(join(packageRoot, 'package.json'), { ...JSON.parse(readFileSync(join(repo, 'package.json'))), version: '0.1.10' });
   const env = { ...f.env, npm_config_prefix: prefix };
   await exec(process.execPath, [join(packageRoot, 'bin/mmx.mjs'), '--project', f.root, 'setup', '--local', '--agent', 'claude-code,codex', '--yes', '--json'], { env });
   const { stdout } = await exec(process.execPath, [join(packageRoot, 'bin/mmx.mjs'), '--project', f.root, 'uninstall', '--manager', 'npm', '--yes', '--json'], { env, timeout: 30000 }).catch(error => { throw new Error(error.stdout || error.message); });
@@ -194,7 +194,7 @@ test('real npm self-uninstall in an isolated global prefix removes the executabl
   assert.equal(result.status, 'uninstalled'); assert.equal(result.packageRemoved, true);
   assert.equal(existsSync(packageRoot), false);
   assert.ok(existsSync(join(f.root, 'brain/index.md')));
-  assert.ok(!readFileSync(join(f.root, '.codex/hooks.json'), 'utf8').includes('mmx.mjs'));
+  assert.ok(!readFileSync(join(f.root, '.codex/hooks.json'), 'utf8').includes('/runtime/mmx'));
   assert.equal(existsSync(join(f.home, 'update.lock')), false);
 });
 
@@ -215,16 +215,17 @@ test('real pnpm self-uninstall handles versioned global paths in an isolated ins
   await exec(wrapper, ['add', '-g', join(f.dir, 'mindmux-cli-0.1.10.tgz'), '--store-dir', join(f.dir, 'store')], { env, timeout: 30000 });
   const globalRoot = (await exec(wrapper, ['root', '-g'], { env })).stdout.trim();
   const packageRoot = realpathSync(join(globalRoot, '@mindmux/cli'));
-  for (const folder of ['src', 'bin']) cpSync(join(repo, folder), join(packageRoot, folder), { recursive: true });
+  for (const folder of ['src', 'bin', 'skills', 'docs']) cpSync(join(repo, folder), join(packageRoot, folder), { recursive: true });
   rmSync(join(packageRoot, 'node_modules'), { recursive: true, force: true });
   symlinkSync(join(repo, 'node_modules'), join(packageRoot, 'node_modules'));
+  put(join(packageRoot, 'package.json'), { ...JSON.parse(readFileSync(join(repo, 'package.json'))), version: '0.1.10' });
   await exec(process.execPath, [join(packageRoot, 'bin/mmx.mjs'), '--project', f.root, 'setup', '--local', '--agent', 'claude-code,codex', '--yes', '--json'], { env });
   const { stdout } = await exec(process.execPath, [join(packageRoot, 'bin/mmx.mjs'), '--project', f.root, 'uninstall', '--manager', 'pnpm', '--yes', '--json'], { env, timeout: 30000 }).catch(error => { throw new Error(error.stdout || error.message); });
   const result = JSON.parse(stdout);
   assert.equal(result.status, 'uninstalled'); assert.equal(result.packageRemoved, true);
   assert.equal(existsSync(join(globalRoot, '@mindmux/cli')), false);
   assert.ok(existsSync(join(f.root, 'brain/index.md')));
-  assert.ok(!readFileSync(join(f.root, '.codex/hooks.json'), 'utf8').includes('mmx.mjs'));
+  assert.ok(!readFileSync(join(f.root, '.codex/hooks.json'), 'utf8').includes('/runtime/mmx'));
 });
 
 
@@ -234,7 +235,7 @@ test('uninstall inspects recorded projects whose lost manifests would otherwise 
   rmSync(join(other, '.mindmux/cli/setup.json')); rmSync(join(other, '.mindmux/cli/integrations.json'));
   let result; try { await cli(f, f.root, 'uninstall', '--keep-cli', '--yes'); } catch (error) { result = JSON.parse(error.stdout); }
   assert.equal(result.status, 'blocked'); assert.ok(result.projects.some(project => project.project === realpathSync(other) && project.error));
-  assert.ok(readFileSync(join(f.root, '.codex/hooks.json'), 'utf8').includes('mmx.mjs'));
+  assert.ok(readFileSync(join(f.root, '.codex/hooks.json'), 'utf8').includes('/runtime/mmx'));
 });
 
 test('uninstall restores a migrated independent MCP instead of deleting it', async t => {
@@ -296,7 +297,7 @@ test('uninstall locks prevent reconnect and setup during the final installer che
       });
       assert.equal(rejected, true); assert.equal(result.status, 'uninstalled');
       const hooks = join(f.root, '.codex/hooks.json');
-      assert.ok(!existsSync(hooks) || !readFileSync(hooks, 'utf8').includes('mmx.mjs'));
+      assert.ok(!existsSync(hooks) || !readFileSync(hooks, 'utf8').includes('/runtime/mmx'));
       if (scenario === 'empty-setup') assert.equal(existsSync(join(f.root, '.mindmux')), false);
     } finally { if (savedHome === undefined) delete process.env.MINDMUX_HOME; else process.env.MINDMUX_HOME = savedHome; }
   }

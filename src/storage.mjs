@@ -1,5 +1,6 @@
+import { recordFileChange } from './file-transaction.mjs';
 import { CliError } from './errors.mjs';
-import { existsSync, readFileSync, mkdirSync, writeFileSync, renameSync, chmodSync } from 'node:fs';
+import { existsSync, readFileSync, mkdirSync, writeFileSync, renameSync, chmodSync, rmSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { homedir } from 'node:os';
 import { randomUUID } from 'node:crypto';
@@ -15,7 +16,9 @@ export function readJson(path, fallback) {
   return data;
 }
 export function writeJson(path, value) { writeAtomic(path, `${JSON.stringify(value, null, 2)}\n`); }
+export function removeFile(path) { recordFileChange(path, null); rmSync(path, { force: true }); }
 export function writeAtomic(path, content) {
+  recordFileChange(path, content);
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   const temp = `${path}.${randomUUID()}.tmp`;
   writeFileSync(temp, content, { mode: 0o600 });

@@ -1,3 +1,5 @@
+import { parse, stringify } from 'smol-toml';
+import { shellQuote } from '../src/integrations.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, symlinkSync, readdirSync } from 'node:fs';
@@ -173,11 +175,17 @@ test('clean recovers hook ownership from setup when integration receipt is missi
   const setupPath = join(f.root, '.mindmux/cli/setup.json');
   const setup = JSON.parse(readFileSync(setupPath));
   const oldBin = join(f.dir, 'previous-install/bin/mmx.mjs');
-  for (const record of Object.values(setup.agents)) record.installed.args[0] = oldBin;
+  for (const record of Object.values(setup.agents)) record.installed = { ...record.installed, command: process.execPath, args: [oldBin, ...record.installed.args] };
   put(setupPath, setup);
   for (const path of ['.codex/hooks.json', '.claude/settings.local.json', '.codex/config.toml', '.mcp.json']) {
     const file = join(f.root, path);
-    put(file, readFileSync(file, 'utf8').replaceAll(bin, oldBin));
+    if (path.endsWith('hooks.json') || path.includes('settings.local')) {
+      put(file, readFileSync(file, 'utf8').replaceAll('MINDMUX_HOME=' + shellQuote(f.home) + ' ' + shellQuote(join(f.home, 'runtime/mmx')), 'env ' + shellQuote('MINDMUX_HOME=' + f.home) + ' ' + shellQuote(process.execPath) + ' ' + shellQuote(oldBin)));
+    } else if (path.endsWith('.toml')) {
+      const data = parse(readFileSync(file, 'utf8')); data.mcp_servers.mindmux_cli = setup.agents.codex.installed; put(file, stringify(data));
+    } else {
+      const data = JSON.parse(readFileSync(file)); data.mcpServers.mindmux = setup.agents['claude-code'].installed; put(file, data);
+    }
   }
   rmSync(join(f.root, '.mindmux/cli/integrations.json'));
   await run(f, 'clean', '--yes');

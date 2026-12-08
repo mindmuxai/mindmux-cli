@@ -88,13 +88,20 @@ Run from a connected project, or pass --project PATH:
   mmx update --all-projects           explicit alias for the default recorded-project refresh scope
   mmx update --manager npm|pnpm        select an installer only if it owns this installation
 
-Updates refresh Hook commands and MCP launchers, and remove legacy MindMux instruction blocks in the current
+Updates provision an independent Node/CLI runtime and refresh Hook commands and MCP launchers, and remove legacy MindMux instruction blocks in the current
 and recorded managed projects, even when this CLI is already current. Unrecorded
 projects need the refresh command from their own directory. Partial failures are
 reported per project; package installation alone does not prove integrations work.
 Login, Brain bindings and Brain data are preserved. No setup or clean is needed.
+Migrated hooks keep working after external npm/pnpm upgrades using the last provisioned runtime.
+Run the offline refresh below to synchronize it. Legacy launchers need this one-time migration.
 
-Older releases without update, or manual upgrades (use the original installer):
+First migration from legacy releases (use the new runtime-capable release):
+  npx --yes --package=@mindmux/cli@latest mmx update --refresh-integrations --json
+Confirm runtimeReady is true and warnings are empty BEFORE replacing the old global package.
+An isolated migration failure leaves the original package available. See docs/runtime.md.
+
+Subsequent manual upgrades (use the original installer):
   npm install -g @mindmux/cli@latest
   # Or: pnpm add -g @mindmux/cli@latest
   mmx update --refresh-integrations
@@ -211,8 +218,9 @@ For optional local data/login deletion and manual recovery, see docs/uninstall.m
         const { formatRefresh } = await import('./update.mjs');
         console.log(formatRefresh({ refresh: result }).trimStart());
         for (const warning of result.warnings || []) console.error(`Warning: ${warning}`);
-        if (result.refreshed) console.log('\nRestart agents/MCP services in refreshed projects.');
+        if (result.refreshed || result.runtimeRefreshed) console.log('\nRestart agents/MCP services using this CLI home.');
       }
+      if (result.warnings?.length) process.exitCode = 1;
       return;
     }
     const { update, formatUpdate } = await import('./update.mjs');

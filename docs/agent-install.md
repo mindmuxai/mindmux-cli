@@ -16,7 +16,7 @@ Once `mmx` is installed, `mmx --skill` prints its portable operating guide, incl
 
 ## Upgrade an existing installation
 
-Read `mmx update --help` before upgrading. In the intended project:
+For the first migration from legacy releases such as 0.1.11, follow the [isolated pre-migration procedure](runtime.md#first-migration-from-legacy-releases) before replacing the global package. Confirm `runtimeReady: true`, empty warnings and intended project results. After migration, read `mmx update --help` before upgrading. In the intended project:
 
 ```sh
 mmx update --check --json
@@ -25,7 +25,7 @@ mmx update --yes --json
 
 Use `--yes --json` for agent-driven upgrades; `-agent` is a setup shortcut, not an update shortcut. Inspect `status`, `warnings` and per-project refresh results. An updated package with failed integration refresh is partial completion. Already-current releases still refresh recorded integrations. Do not run `clean` or switch Brain bindings as an upgrade step.
 
-For a version without `update`, use its original installer (`npm install -g @mindmux/cli@latest` or `pnpm add -g @mindmux/cli@latest`), then run `mmx update --refresh-integrations`. For mise or source installations, retain that installation workflow and run the same refresh afterwards. Never install a second global copy to bypass installer detection or use `sudo` automatically.
+After successful pre-migration, for a version without `update`, use its original installer (`npm install -g @mindmux/cli@latest` or `pnpm add -g @mindmux/cli@latest`), then run `mmx update --refresh-integrations`. For mise or source installations, retain that installation workflow and run the same refresh afterwards. Never install a second global copy to bypass installer detection or use `sudo` automatically.
 
 Verify `mmx --version` and `mmx doctor --online`, report any remaining warnings, and ask the user to restart affected agents and review changed hook trust prompts. These checks do not prove the running host loaded the new tools or executed hooks.
 

@@ -1,3 +1,4 @@
+import { launcher } from './host-config.mjs';
 import { BRAIN_OPERATIONS, BRAIN_FIELDS, brainInputSchema } from './command-schema.mjs';
 import { CliError, errorResult, usageError } from './errors.mjs';
 import { VERSION } from './version.mjs';
@@ -128,8 +129,7 @@ Use the advertised schemas for parameters. If a hook supplies a reviewToken, inc
 // Probe the exact launcher written to host config, without a model or a write.
 export async function probeMcp(root, env = {}) {
   const client = new Client({ name: 'mindmux-setup-check', version: VERSION });
-  const transport = new StdioClientTransport({ command: process.execPath,
-    args: [CLI_BIN, '--project', root, 'mcp', 'serve'], env: { ...process.env, ...env }, stderr: 'pipe' });
+  const transport = new StdioClientTransport({ ...launcher(root), env: { ...process.env, ...launcher(root).env, ...env }, stderr: 'pipe' });
   transport.stderr?.on('data', () => {});
   try {
     await client.connect(transport, { timeout: 10000 });

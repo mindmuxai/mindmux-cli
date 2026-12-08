@@ -117,4 +117,10 @@ The old `bin/mindmux.mjs` script remains as a compatibility entry point for exis
 node scripts/verify-update.mjs npm pnpm
 ```
 
-This creates synthetic old/new package tarballs and isolated temporary global roots, then verifies version changes and refreshed launcher paths in two projects for both Codex and Claude Code, including pnpm's versioned directories. It removes the retired package directory when the path changes and executes every managed hook with a minimal PATH. It uses the network for public dependencies and prints the temporary report location. It does not update your actual CLI installation or touch existing projects. Pass only `npm` or `pnpm` to test one manager.
+This installs the published 0.1.11 legacy package and synthetic new candidates in isolated temporary global roots, then verifies migration across six projects, including a real Git worktree, for Codex and Claude Code. It preserves the old updater's actual 30-second refresh timeout and tests that a failed isolated first candidate leaves legacy integrations usable. It removes the retired package directory when the path changes and executes every managed hook with a minimal PATH. It uses the network for public dependencies and prints the temporary report location. It does not update your actual CLI installation or touch existing projects. Pass only `npm` or `pnpm` to test one manager.
+
+## Independent integration runtime
+
+Hooks and MCP use a private runtime outside npm/pnpm directories. After the first migration, package upgrades can no longer remove their CLI/Node entrypoints. Manual package upgrades keep the last provisioned runtime until `mmx update --refresh-integrations` synchronizes it. Legacy configurations should be migrated with an isolated new CLI before replacing the global package; see the first-migration procedure below. See [runtime architecture, migration and lifecycle](runtime.md).
+
+For the first upgrade from a legacy release such as 0.1.11, follow the [pre-migration procedure](runtime.md#first-migration-from-legacy-releases) before running the global installer. A failure then leaves the original package available.

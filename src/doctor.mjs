@@ -14,6 +14,16 @@ export async function diagnose(root, flags = {}, dependencies = {}) {
     repair: { available: false, reason: 'Invalid or unsafe configuration cannot be repaired automatically.' } };
   }
   const checks = [];
+  if (report.integrations.length || report.mcp.length) {
+    const migrated = report.integrations.every(item => item.runtimeManaged) && report.mcp.every(item => item.runtimeManaged);
+    if (!migrated) checks.push({ state: 'error', message: 'Legacy integrations still depend on the package manager installation.', next: 'Run mmx update --refresh-integrations to migrate recorded projects to the independent runtime, then restart your agents and review hook trust.' });
+    else if (!report.runtime.ready) checks.push({ state: 'error', message: 'Independent integration runtime needs repair.', next: 'Run mmx update --refresh-integrations, then restart your agents.' });
+    else {
+      checks.push({ state: 'ok', message: `Independent integration runtime ${report.runtime.version} is ready (management CLI ${report.runtime.managementVersion}).` });
+      if (report.runtime.version !== report.runtime.managementVersion) checks.push({ state: 'warning', message: 'Management CLI and integration runtime versions differ.', next: 'Run mmx update --refresh-integrations to synchronize. An older management CLI will preserve a healthy newer runtime; upgrade the management CLI first in that case.' });
+    }
+  }
+
   for (const agent of AGENTS) {
     try { requireHookOwnership(root, agent); }
     catch (error) { checks.push({ state: 'error', message: error.message }); }

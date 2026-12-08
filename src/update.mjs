@@ -1,3 +1,4 @@
+import { acquireProcessLock } from './process-lock.mjs';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { existsSync, realpathSync, mkdirSync, rmSync } from 'node:fs';
@@ -80,6 +81,24 @@ export async function notifyUpdate({ argv = process.argv.slice(2), stdin = proce
   } catch { /* Passive checks are never command failures. */ }
 }
 
+// Nonzero exit can still carry a complete per-project refresh report. Preserve
+// only the expected shape, and always retain execution failure separately.
+function failedRefreshReport(error) {
+  let report;
+  try { report = JSON.parse(error.stdout); } catch { return; }
+  const object = value => value && typeof value === 'object' && !Array.isArray(value);
+  if (!object(report) || typeof report.refreshed !== 'boolean' || !Array.isArray(report.projects)
+    || !report.projects.every(item => object(item) && typeof item.project === 'string' && typeof item.refreshed === 'boolean')
+    || !Array.isArray(report.warnings) || !report.warnings.every(item => typeof item === 'string')) return;
+  const warning = 'Refresh subprocess did not complete successfully. Per-project results are retained; resolve failures and rerun mmx update --refresh-integrations.';
+  return { ...report, warnings: [...report.warnings, warning], execution: {
+    succeeded: false,
+    ...(Number.isInteger(error.code) || typeof error.code === 'string' ? { exitCode: error.code } : {}),
+    ...(typeof error.signal === 'string' ? { signal: error.signal } : {}),
+    interrupted: Boolean(error.killed || error.signal),
+  } };
+}
+
 export async function update(root, flags = {}, dependencies = {}) {
   if (flags.manager && !['npm', 'pnpm'].includes(flags.manager)) throw new Error('--manager must be npm or pnpm.');
   const run = dependencies.run || runCommand;
@@ -89,12 +108,14 @@ export async function update(root, flags = {}, dependencies = {}) {
   if (!report.available) {
     const lock = join(dependencies.home || homeDir(), 'update.lock');
     mkdirSync(dirname(lock), { recursive: true, mode: 0o700 });
-    try { mkdirSync(lock); } catch { throw new Error('Another update is active. Wait for it to finish before refreshing connections.'); }
+    const release = acquireProcessLock(lock);
+    if (!release) throw new Error('Another update is active. Wait for it to finish before refreshing connections.');
+    process.once('exit', release);
     try {
       const refresh = await (dependencies.refresh || refreshUpdateProjects)(root, { allProjects: true, home: dependencies.home || homeDir() });
       return { ...report, status: 'current', refresh, warnings: refresh.warnings || [],
         next: refreshNext(refresh) };
-    } finally { rmSync(lock, { recursive: true, force: true }); }
+    } finally { process.removeListener('exit', release); release(); }
   }
   if (!semver.satisfies(process.versions.node, report.node)) throw new Error(`MindMux ${report.latest} requires Node.js ${report.node}. Upgrade Node.js first.`);
   const installation = await (dependencies.detect || detectInstallation)({ run, manager: flags.manager });
@@ -108,7 +129,9 @@ export async function update(root, flags = {}, dependencies = {}) {
   }
   const lock = join(dependencies.home || homeDir(), 'update.lock');
   mkdirSync(dirname(lock), { recursive: true, mode: 0o700 });
-  try { mkdirSync(lock); } catch { throw new Error(`Another update is active. After confirming it stopped, remove ${lock} and retry.`); }
+  const releaseLock = acquireProcessLock(lock);
+  if (!releaseLock) throw new Error('Another update is active. Retry after it finishes; an unowned legacy lock requires inspection.');
+  process.once('exit', releaseLock);
   try {
     // Revalidate immediately before installing, including an explicit manager selection.
     const latestDetection = await (dependencies.detect || detectInstallation)({ run, manager: installation.manager });
@@ -130,14 +153,18 @@ export async function update(root, flags = {}, dependencies = {}) {
     try {
       refresh = JSON.parse(await run(process.execPath, [newBin, '--project', root, 'update', '--refresh-integrations', '--json', '--all-projects'], { timeout: 30000 }));
       warnings.push(...(refresh.warnings || []));
-    } catch (error) { warnings.push(`CLI updated, but project connections could not be refreshed: ${error.message}. Run mmx doctor --fix or mmx setup in this project.`); }
+    } catch (error) {
+      refresh = failedRefreshReport(error);
+      if (refresh) warnings.push(...refresh.warnings);
+      else warnings.push(`CLI updated, but project connections could not be refreshed: ${error.message}. Run mmx update --refresh-integrations; inspect per-project conflicts with mmx doctor.`);
+    }
     try {
       const pathVersion = await run('mmx', ['--version']);
       if (pathVersion !== report.latest) warnings.push(`Your shell resolves mmx ${pathVersion}, not ${report.latest}. Check PATH for multiple installations.`);
     } catch { warnings.push('Could not verify mmx on PATH. Check PATH or reopen your terminal.'); }
     return { ...report, status: 'updated', manager: installation.manager, installedVersion, refresh, warnings,
       next: refresh ? refreshNext(refresh) : 'Resolve the refresh warning, then run mmx update --refresh-integrations.' };
-  } finally { rmSync(lock, { recursive: true, force: true }); }
+  } finally { process.removeListener('exit', releaseLock); releaseLock(); }
 }
 
 export function formatUpdate(report) {
@@ -155,6 +182,7 @@ function projectPreview(projects) {
 }
 
 function refreshNext(refresh) {
+  if (refresh.runtimeRefreshed) return 'Restart agents/MCP services using this CLI home to load the refreshed integration runtime.' + (refresh.warnings?.length ? ' Resolve the warnings above.' : '');
   if (refresh.refreshed) return 'Restart agents/MCP services in refreshed projects.' + (refresh.warnings?.length ? ' Resolve the warnings above for other projects.' : '');
   return refresh.warnings?.length ? 'Resolve the warnings above, then run mmx update --refresh-integrations.' : 'No agent restart is needed.';
 }
@@ -170,6 +198,7 @@ export function formatRefresh(report) {
   const missing = (refresh.skipped || []).filter(project => project.reason === 'missing').length;
   const failed = refresh.projects.filter(project => project.error).length;
   const lines = [];
+  if (refresh.runtimeRefreshed) lines.push(`✓ Refreshed integration runtime to ${refresh.runtimeVersion}. Restart agents/MCP services using this CLI home.`);
   if (refreshed.length) lines.push(`✓ Refreshed integrations in ${refreshed.length} ${refreshed.length === 1 ? 'project' : 'projects'}:\n${projectPreview(refreshed)}`);
   if (unconfigured.length) lines.push(`• No managed integrations in ${unconfigured.length} ${unconfigured.length === 1 ? 'project' : 'projects'}; no changes needed:\n${projectPreview(unconfigured)}`);
   if (missing) lines.push(`• Skipped ${missing} missing recorded ${missing === 1 ? 'project' : 'projects'}. Details are available with --json.`);

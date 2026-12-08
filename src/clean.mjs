@@ -1,3 +1,4 @@
+import { acquireProjectLock, recoverPendingProject } from './project-lock.mjs';
 import { acquireAuthResetGate } from './auth-reset-gate.mjs';
 import { removeStaleProcessLock } from './process-lock.mjs';
 import { removeStaleLoginLaunchLock } from './login-lock.mjs';
@@ -40,7 +41,7 @@ function cleanPlan(root, flags) {
     if (!AGENTS.includes(agent)) throw new Error(`Unknown integration in cleanup manifest: ${agent}`);
     if (agent !== 'cursor' && !setup.agents?.[agent]) {
       const state = hostState(root, agent), args = state.entry?.args;
-      if (state.text.includes('# BEGIN mindmux-cli MCP') || (Array.isArray(args) && args.length === 5 && args[1] === '--project' && args[2] === root && args[3] === 'mcp' && args[4] === 'serve')) {
+      if (state.text.includes('# BEGIN mindmux-cli MCP') || (Array.isArray(args) && args.length === 4 && args[0] === '--project' && args[1] === root && args[2] === 'mcp' && args[3] === 'serve') || (Array.isArray(args) && args.length === 5 && args[1] === '--project' && args[2] === root && args[3] === 'mcp' && args[4] === 'serve')) {
         throw new Error(`Setup ownership record is missing for ${state.path}. Restore .mindmux/cli/setup.json from its configuration backup before cleaning; the original MCP configuration cannot be inferred safely.`);
       }
     }
@@ -68,6 +69,7 @@ function cleanPlan(root, flags) {
 }
 
 export async function clean(root, flags = {}, dependencies = {}) {
+  recoverPendingProject(root);
   const plan = cleanPlan(root, flags);
   if (!flags['keep-login'] && pendingLogin()) throw new Error('Browser authorization is pending. Complete it or wait for it to expire before clearing login.');
   const interactive = Boolean(dependencies.prompts || (process.stdin.isTTY && process.stderr.isTTY));
@@ -88,6 +90,7 @@ export async function clean(root, flags = {}, dependencies = {}) {
   const current = cleanPlan(root, flags);
   if (JSON.stringify(current) !== JSON.stringify(plan)) throw new Error('Configuration changed during confirmation. Run clean again.');
   if (existsSync(join(plan.runtime, 'write.lock'))) throw new Error('A local Brain write is active. Finish it before running clean.');
+  removeStaleProcessLock(join(plan.home, 'update.lock'));
   if (existsSync(join(plan.home, 'update.lock'))) throw new Error('A CLI update is active. Finish it before running clean.');
   const releaseGate = flags['keep-login'] ? () => {} : await acquireAuthResetGate();
   let unlock;
@@ -105,9 +108,7 @@ export async function clean(root, flags = {}, dependencies = {}) {
       }
     }
     mkdirSync(plan.runtime, { recursive: true, mode: 0o700 });
-    const lock = join(plan.runtime, 'setup.lock');
-    try { mkdirSync(lock); } catch { throw new Error(`Another setup/remove/clean is active: ${lock}`); }
-    unlock = () => rmSync(lock, { recursive: true, force: true });
+    unlock = acquireProjectLock(root);
     process.once('exit', unlock);
     // A reset-gate wait can outlive the confirmation-time configuration.
     if (JSON.stringify(cleanPlan(root, flags)) !== JSON.stringify(plan)) throw new Error('Configuration changed during confirmation. Run clean again.');
