@@ -5,20 +5,43 @@ import { isDeepStrictEqual } from 'node:util';
 import { parse, stringify } from 'smol-toml';
 import { readJson, homeDir, preferences, DEFAULT_SERVER } from './storage.mjs';
 import { runtimeEntry, launcherPresent } from './runtime.mjs';
+import { MODERN_AGENTS, modernPaths, modernServerName, managedText, hashContent, readManagedFile, openCodePlugin, antigravityRule } from './modern-hosts.mjs';
 
 const plain = value => value === undefined ? undefined : JSON.parse(JSON.stringify(value));
 const same = (a, b) => isDeepStrictEqual(plain(a), plain(b));
 const BEGIN = '# BEGIN mindmux-cli MCP', END = '# END mindmux-cli MCP';
-export const mcpPath = (root, agent) => join(root, agent === 'codex' ? '.codex/config.toml' : '.mcp.json');
-const entryName = agent => agent === 'codex' ? 'mindmux_cli' : 'mindmux';
+export const mcpPath = (root, agent) => MODERN_AGENTS.includes(agent) ? modernPaths(root, agent).path : join(root, agent === 'codex' ? '.codex/config.toml' : '.mcp.json');
+const entryName = (root, agent) => MODERN_AGENTS.includes(agent) ? modernServerName(root) : agent === 'codex' ? 'mindmux_cli' : 'mindmux';
 export function guardPath(root, path) {
   for (let current = path; current !== root; current = dirname(current)) {
     if (lstatSync(current, { throwIfNoEntry: false })?.isSymbolicLink()) throw new Error(`Refusing project configuration symlink: ${current}`);
     if (dirname(current) === current) throw new Error('Configuration path escaped project.');
   }
 }
-export function launcher(root) {
-  return { command: runtimeEntry(), args: ['--project', root, 'mcp', 'serve'], env: { MINDMUX_HOME: homeDir() } };
+export function requireModernOwnership(root, records = {}, agents = MODERN_AGENTS) {
+  for (const agent of agents.filter(agent => MODERN_AGENTS.includes(agent))) {
+    if (records[agent]) continue;
+    for (const path of Object.values(modernPaths(root, agent))) {
+      if (!existsSync(path)) continue;
+      guardPath(root, path);
+      const text = readFileSync(path, 'utf8');
+      const jsonConfig = agent === 'antigravity' && path === mcpPath(root, agent);
+      let managed = !jsonConfig && managedText(text);
+      if (jsonConfig && text.includes('"MINDMUX_PROJECT_HOST"')) {
+        let servers;
+        try { servers = JSON.parse(text).mcpServers; } catch { /* Invalid unrelated config is not an ownership record. */ }
+        managed = Object.entries(servers || {}).some(([name, entry]) =>
+          /^(?:mindmux|mindmux_cli_[a-f0-9]{12})$/.test(name) && entry?.env?.MINDMUX_PROJECT_HOST === agent);
+      }
+      if (managed) {
+        throw new Error(`MCP ownership record is missing for ${path}. Restore setup.json from its configuration backup before continuing.`);
+      }
+    }
+  }
+}
+export function launcher(root, agent) {
+  return { command: runtimeEntry(), args: ['--project', root, 'mcp', 'serve'], env: { MINDMUX_HOME: homeDir(),
+    ...(MODERN_AGENTS.includes(agent) ? { MINDMUX_PROJECT_HOST: agent } : {}) } };
 }
 function block(text, content) {
   const starts = text.split(BEGIN).length - 1, ends = text.split(END).length - 1;
@@ -30,11 +53,12 @@ function block(text, content) {
 export function hostState(root, agent) {
   const path = mcpPath(root, agent); guardPath(root, path);
   const text = existsSync(path) ? readFileSync(path, 'utf8') : '';
+  if (agent === 'opencode') return { path, text, name: entryName(root, agent) };
   const data = agent === 'codex' ? parse(text) : readJson(path, {});
   const key = agent === 'codex' ? 'mcp_servers' : 'mcpServers';
   if (data[key] !== undefined && (!data[key] || typeof data[key] !== 'object' || Array.isArray(data[key]))) throw new Error(`Invalid ${key} in ${path}`);
   if (agent === 'codex') block(text, '');
-  return { path, text, data, key, name: entryName(agent), entry: data[key]?.[entryName(agent)] };
+  return { path, text, data, key, name: entryName(root, agent), entry: data[key]?.[entryName(root, agent)] };
 }
 function inheritedCodex(root) {
   const path = join(process.env.CODEX_HOME || join(homedir(), '.codex'), 'config.toml');
@@ -45,7 +69,53 @@ function inheritedCodex(root) {
   return found;
 }
 export function planHost(root, agent, previous, { migrate = false, remove = false, repair = false } = {}) {
-  const state = hostState(root, agent), desired = launcher(root);
+  if (remove && !previous && MODERN_AGENTS.includes(agent)) return null;
+  const state = hostState(root, agent), desired = launcher(root, agent);
+  if (agent === 'opencode') {
+    if (!remove) {
+      // The host can prefer a package export or server entry over index.ts.
+      const sibling = ['package.json', 'server.ts', 'server.tsx', 'server.js', 'index.tsx', 'index.js']
+        .find(name => lstatSync(join(dirname(state.path), name), { throwIfNoEntry: false }));
+      if (sibling) throw new Error(`Existing OpenCode plugin entry ${join(dirname(state.path), sibling)} conflicts with MindMux setup.`);
+    }
+    readManagedFile(state.path, previous?.pluginHash, { repair, remove });
+    const content = openCodePlugin(desired, state.name);
+    return { path: state.path, content: remove ? null : content,
+      record: { installed: desired, pluginHash: hashContent(content), original: null } };
+  }
+  if (agent === 'antigravity') {
+    const { rule } = modernPaths(root, agent);
+    guardPath(root, rule);
+    readManagedFile(rule, previous?.ruleHash, { repair, remove });
+    const name = state.name;
+    if (!remove) {
+      const globalConfig = join(homedir(), '.gemini/config/mcp_config.json');
+      if (existsSync(globalConfig) && readFileSync(globalConfig, 'utf8').includes(name)
+        && Object.hasOwn(readJson(globalConfig, {}).mcpServers || {}, name)) {
+        throw new Error(`Antigravity's global MCP already uses ${name} in ${globalConfig}. Rename that server before setup to avoid routing this project's Brain calls to it.`);
+      }
+    }
+    const previousName = previous ? previous.name || 'mindmux' : name;
+    const installed = { ...desired, tools: { mindmux_brain: { eager: true } } };
+    const entry = state.data.mcpServers?.[previousName];
+    if (previous && !same(entry, previous.installed) && !((repair || remove) && entry === undefined)) {
+      throw new Error(`MindMux MCP entry changed outside the installer: ${state.path}.`);
+    }
+    if (!remove && (!previous || previousName !== name) && Object.hasOwn(state.data.mcpServers || {}, name)) {
+      throw new Error(`Existing ${name} MCP entry in ${state.path}. Preserve or rename it before setup.`);
+    }
+    const data = state.data;
+    const hadServers = previous?.hadServers ?? Object.hasOwn(data, 'mcpServers');
+    data.mcpServers = { ...data.mcpServers };
+    delete data.mcpServers[previousName];
+    if (!remove) data.mcpServers[name] = installed;
+    if (!Object.keys(data.mcpServers).length && !hadServers) delete data.mcpServers;
+    const guidance = antigravityRule(name);
+    const removeConfig = remove && (!existsSync(state.path) || (!previous.configExisted && !Object.keys(data).length));
+    return { path: state.path, content: removeConfig ? null : JSON.stringify(data, null, 2) + '\n',
+      extra: { path: rule, content: remove ? null : guidance },
+      record: { name, installed, ruleHash: hashContent(guidance), configExisted: previous?.configExisted ?? existsSync(state.path), hadServers, original: null } };
+  }
   const { data, key, entry, name, path } = state;
   if (previous && !same(entry, previous.installed) && !(repair && entry === undefined)) throw new Error(`MindMux MCP entry changed outside the installer: ${path}. Preserve or repair it before continuing.`);
   if (!previous && entry && same(entry, desired)) throw new Error(`MCP ownership record is missing for ${path}. Restore setup.json from its configuration backup before retrying; existing CLI transport cannot be treated as an original connection.`);
@@ -100,9 +170,16 @@ export function inspectMcp(root) {
   return Object.entries(manifest.agents || {}).map(([agent, saved]) => {
     try {
       const state = hostState(root, agent);
-      const configured = same(state.entry, saved.installed) && Object.keys(saved.suppressed || {}).every(id => same(state.data[state.key]?.[id], { enabled: false }));
-      return { agent, runtimeManaged: saved.installed.command === runtimeEntry(), name: state.name, path: state.path, configured,
+      const name = agent === 'antigravity' ? saved.name || 'mindmux' : state.name;
+      const entry = name === state.name ? state.entry : state.data?.[state.key]?.[name];
+      const configured = agent === 'opencode' ? Boolean(state.text && saved.pluginHash === hashContent(state.text))
+        : same(entry, saved.installed) && Object.keys(saved.suppressed || {}).every(id => same(state.data[state.key]?.[id], { enabled: false }));
+      const rules = agent === 'antigravity' ? modernPaths(root, agent).rule : undefined;
+      if (rules) guardPath(root, rules);
+      const guidanceReady = rules ? existsSync(rules) && hashContent(readFileSync(rules, 'utf8')) === saved.ruleHash : configured;
+      return { agent, runtimeManaged: saved.installed.command === runtimeEntry(), name, path: state.path, configured,
         executablePresent: launcherPresent(saved.installed),
+        ...(MODERN_AGENTS.includes(agent) ? { mode: agent === 'opencode' ? 'plugin' : 'rules', guidanceReady } : {}),
         projectDisabledRemoteServers: Object.keys(saved.suppressed || {}) };
     } catch (error) { return { agent, configured: false, error: error.message }; }
   });

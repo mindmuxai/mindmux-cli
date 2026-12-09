@@ -126,7 +126,23 @@ async function codexHook(root, event, input, scope) {
   });
 }
 
+async function openCodeRecall(root, input, scope) {
+  if (!hookProjectMatches(root, input) || typeof input.prompt !== 'string' || !input.prompt.trim()) return {};
+  const recallKey = scope.target && digest(JSON.stringify([scope.target, scope.revision, input.prompt]));
+  if (recallKey && input.recallKey === recallKey) {
+    return deliverCurrent(root, 'opencode', 'prompt', input, scope, () => ({ recallKey }));
+  }
+  const result = binding(root).kind === 'unbound' ? { context: unboundContext, pageIds: [] }
+    : await withBrain(root, brain => recall(brain, input.prompt.slice(0, 12000), { includePolicy: false, maxBytes: hookBudget(root) }));
+  return deliverCurrent(root, 'opencode', 'prompt', input, scope, () => {
+    const context = hookContext(root, result.context);
+    recordScoped(root, 'opencode', 'prompt', scope, { status: 'emitted', bytes: Buffer.byteLength(context), pageIds: result.pageIds });
+    return { context, ...(result.partial ? {} : { recallKey }) };
+  });
+}
+
 async function handleHookActive(root, agent, event, input, scope) {
+  if (agent === 'opencode' && event === 'prompt') return openCodeRecall(root, input, scope);
   if (!['cursor', 'claude-code', 'codex'].includes(agent)) throw new Error('Hooks support cursor, claude-code and codex.');
   if (!['session-start', 'prompt', 'pre-tool', 'stop', 'interrupt'].includes(event)) throw new Error('Unknown hook event.');
   if (agent !== 'cursor' && !hookProjectMatches(root, input)) return {};
@@ -189,7 +205,7 @@ export async function handleHook(root, agent, event, input, scope) {
 }
 
 export async function runHook(root, agent, event, input) {
-  if (['claude-code', 'codex'].includes(agent) && !hookProjectMatches(root, input)) return {};
+  if (['claude-code', 'codex', 'opencode'].includes(agent) && !hookProjectMatches(root, input)) return {};
   let revision;
   try {
     const state = automation(root);

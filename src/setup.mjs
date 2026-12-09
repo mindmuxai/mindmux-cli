@@ -9,18 +9,27 @@ import { homedir } from 'node:os';
 import { randomUUID, createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { UnauthorizedError } from '@modelcontextprotocol/sdk/client/auth.js';
-import { binding, preferences, mergePreferences, readJson, writeJson, writeAtomic, homeDir, DEFAULT_SERVER, serverUrl, ignoreRuntime } from './storage.mjs';
+import { binding, preferences, mergePreferences, readJson, writeJson, writeAtomic, removeFile, homeDir, DEFAULT_SERVER, serverUrl, ignoreRuntime } from './storage.mjs';
 import { login, credentialPath, withCloud } from './cloud.mjs';
 import { AGENTS, connect, integrationFiles, managedBlock, requireHookOwnership, discoverHookAgents } from './integrations.mjs';
 import { localCommand } from './brain.mjs';
-import { planHost, hostState, guardPath } from './host-config.mjs';
-import { probeMcp } from './mcp-server.mjs';
+import { planHost, hostState, guardPath, mcpPath, requireModernOwnership } from './host-config.mjs';
+import { probeHostLaunchers } from './mcp-server.mjs';
 import { inspectHookAvailability, requireHooksAvailable } from './hook-availability.mjs';
 import { inspectCodexHooks } from './codex-hooks.mjs';
 import { createSetupPrompts } from './prompts.mjs';
 import { startLoginSession, publicLoginState } from './login-session.mjs';
+import { MODERN_AGENTS, modernPaths } from './modern-hosts.mjs';
 
-const supported = ['claude-code', 'codex'];
+const legacyAgents = ['claude-code', 'codex'];
+const supported = [...legacyAgents, ...MODERN_AGENTS];
+const managedAgents = [...AGENTS, ...MODERN_AGENTS];
+const executable = { 'claude-code': 'claude', codex: 'codex', opencode: 'opencode', antigravity: 'agy' };
+const legacyHookPaths = (root, agent) => legacyAgents.includes(agent) ? [
+  join(root, agent === 'codex' ? '.codex/hooks.json' : '.claude/settings.json'),
+  join(root, agent === 'codex' ? '.codex/hooks/brain-session-start' : '.claude/hooks/brain-session-start'),
+] : [];
+const integrationPaths = (root, agent) => Object.values(MODERN_AGENTS.includes(agent) ? modernPaths(root, agent) : integrationFiles(root, agent));
 const setupPath = root => join(root, '.mindmux/cli/setup.json');
 export function suggestedProjectName(root, projects = []) {
   const base = (basename(root).replace(/[\x00-\x1f\x7f]/g, ' ').trim() || 'My Project').slice(0, 200);
@@ -33,12 +42,12 @@ export function suggestedProjectName(root, projects = []) {
 }
 function agentsFrom(value) {
   const agents = [...new Set((value || '').split(',').map(x => x.trim()).filter(Boolean))];
-  if (agents.some(x => !supported.includes(x))) throw new Error('setup supports --agent claude-code,codex.');
+  if (agents.some(x => !supported.includes(x))) throw new Error(`setup supports --agent ${supported.join(',')}.`);
   return agents;
 }
 export function legacyWarnings(root) {
   const warnings = [];
-  for (const agent of supported) {
+  for (const agent of legacyAgents) {
     const file = join(root, agent === 'codex' ? '.codex/hooks.json' : '.claude/settings.json');
     if (existsSync(file) && readFileSync(file, 'utf8').includes('brain-session-start')) warnings.push(`${agent}: project brain.md hook detected; use setup --migrate to remove the recognized old hook.`);
   }
@@ -49,10 +58,8 @@ export function legacyWarnings(root) {
 }
 function pathsFor(root, agents) {
   return [...new Set([join(root, '.mindmux/preferences.json'), join(root, '.gitignore'), setupPath(root), join(root, '.mindmux/cli/integrations.json'),
-    ...agents.flatMap(agent => {
-      const f = integrationFiles(root, agent);
-      return [f.rules, f.hooks, f.legacyHooks, hostState(root, agent).path, join(root, agent === 'codex' ? '.codex/hooks.json' : '.claude/settings.json'), join(root, agent === 'codex' ? '.codex/hooks/brain-session-start' : '.claude/hooks/brain-session-start')].filter(Boolean);
-    })])];
+    ...agents.flatMap(agent => [...integrationPaths(root, agent),
+      ...(supported.includes(agent) ? [mcpPath(root, agent)] : []), ...legacyHookPaths(root, agent)])])];
 }
 function snapshot(root, paths) {
   return paths.map(path => {
@@ -85,8 +92,16 @@ async function transaction(root, files, run) {
     throw new Error(`${error.message} Project configuration restored. Backup: ${backup}`);
   }
 }
+function applyHostPlan(plan) {
+  for (const file of [plan, plan?.extra].filter(Boolean)) {
+    if (file.content === null) removeFile(file.path);
+    else writeAtomic(file.path, file.content);
+  }
+}
+
 function preflight(root, agents, manifest, migrate, remove = false, repair = false, hooksOnlyWithoutRecord = false) {
   return agents.map(agent => {
+    if (MODERN_AGENTS.includes(agent)) return { agent, plan: planHost(root, agent, manifest.agents?.[agent], { migrate, remove, repair }) };
     const files = integrationFiles(root, agent);
     guardPath(root, files.rules);
     managedBlock(existsSync(files.rules) ? readFileSync(files.rules, 'utf8') : '', 'preflight');
@@ -112,7 +127,7 @@ export function planRepair(root) {
   const files = snapshot(root, pathsFor(root, agents));
   return { agents, files: files.map(file => file.path), fingerprint: fingerprint(files),
     actions: ['Refresh managed MCP launchers and restore missing managed entries.',
-      'Refresh managed hooks and remove legacy MindMux instruction blocks; preserve user content.',
+      'Refresh managed agent integrations and remove legacy MindMux instruction blocks; preserve user content.',
       'Back up project configuration and verify MCP launch and Brain recall.'],
     note: 'Brain binding and data are kept. Cloud validation may require browser login. Restart the selected agents after repair.' };
 }
@@ -130,16 +145,14 @@ export async function refreshIntegrations(root, { runtimePrepared = false } = {}
     const setupAgents = Object.keys(manifest.agents || {});
     const agents = [...new Set([...setupAgents, ...Object.keys(integrations)])];
     if (!agents.length) return { refreshed: false, agents: [] };
-    if (agents.some(agent => !AGENTS.includes(agent)) || setupAgents.some(agent => !supported.includes(agent))) throw new Error('Unknown managed agent. Inspect the installation before refreshing.');
+    if (agents.some(agent => !managedAgents.includes(agent)) || setupAgents.some(agent => !supported.includes(agent))) throw new Error('Unknown managed agent. Inspect the installation before refreshing.');
     if (!runtimePrepared) ensureRuntime();
+    const files = snapshot(root, pathsFor(root, agents));
     const plans = preflight(root, setupAgents, manifest, false, false, true);
-    const paths = [setupPath(root), join(runtime, 'integrations.json'), join(root, '.gitignore'),
-      ...agents.flatMap(agent => Object.values(integrationFiles(root, agent))), ...plans.map(({ plan }) => plan.path)];
-    const files = snapshot(root, [...new Set(paths)]);
     return await transaction(root, files, async () => {
-      for (const agent of agents) connect(root, agent, { runtimePrepared: true });
+      for (const agent of agents.filter(agent => AGENTS.includes(agent))) connect(root, agent, { runtimePrepared: true });
       for (const { agent, plan } of plans) {
-        writeAtomic(plan.path, plan.content);
+        applyHostPlan(plan);
         manifest.agents[agent] = plan.record;
       }
       if (setupAgents.length) writeJson(setupPath(root), { ...manifest, updatedAt: new Date().toISOString() });
@@ -188,8 +201,8 @@ export async function setup(root, flags = {}, dependencies = {}) {
     let agents = agentsFrom(flags.agent);
     if (!agents.length) {
       if (machine) return inputRequired('select_agent', { choices: supported.map(id => ({ id, name: id })), next: 'Rerun setup with --agent using the current host agent; do not configure unrelated hosts.' });
-      if (!interactive) throw new Error('Specify --agent claude-code,codex in a non-interactive terminal.');
-      const installed = supported.filter(name => { try { execFileSync('/usr/bin/which', [name === 'claude-code' ? 'claude' : name], { stdio: 'ignore' }); return true; } catch { return false; } });
+      if (!interactive) throw new Error(`Specify --agent (${supported.join(', ')}) in a non-interactive terminal.`);
+      const installed = supported.filter(name => { try { execFileSync('/usr/bin/which', [executable[name]], { stdio: 'ignore' }); return true; } catch { return false; } });
       agents = agentsFrom(await prompts.agents(installed));
     }
     selectedAgents = agents.join(',');
@@ -198,6 +211,7 @@ export async function setup(root, flags = {}, dependencies = {}) {
     if (flags.name && !flags['workspace-id']) throw new Error('--workspace-id is required with --name.');
     const manifest = readJson(setupPath(root), {});
     let migrate = Boolean(flags.migrate);
+    let files = snapshot(root, pathsFor(root, agents));
     let plans;
     try { plans = preflight(root, agents, manifest, migrate, false, Boolean(dependencies.repair)); }
     catch (error) {
@@ -205,10 +219,16 @@ export async function setup(root, flags = {}, dependencies = {}) {
       if (!interactive || migrate || !error.message.includes('--migrate')) throw error;
       migrate = await prompts.confirm(`${error.message}\nReplace and back up the existing MCP configuration?`);
       if (!migrate) throw error;
+      files = snapshot(root, pathsFor(root, agents));
       plans = preflight(root, agents, manifest, migrate, false, Boolean(dependencies.repair));
     }
-    const files = snapshot(root, pathsFor(root, agents));
     if (dependencies.expectedFingerprint && fingerprint(files) !== dependencies.expectedFingerprint) throw new Error('Configuration changed after the repair plan was shown. Run mmx doctor --fix again.');
+    if (agents.includes('opencode') && !dependencies.repair) {
+      let version;
+      try { version = execFileSync('opencode', ['--version'], { encoding: 'utf8', timeout: 2500 }); }
+      catch { /* Allow writing project configuration before the host is installed. */ }
+      if (version && !/^(?:opencode\s+)?v?2\./m.test(version.trim())) throw new Error('MindMux requires OpenCode 2.x. Update OpenCode before setup.');
+    }
     const codexHooks = agents.includes('codex') ? (dependencies.codexHooks || inspectCodexHooks)() : undefined;
     requireHooksAvailable(codexHooks);
     const warnings = [...legacyWarnings(root), ...(codexHooks && (!codexHooks.supported || !codexHooks.enabled) ? [codexHooks.message] : [])];
@@ -306,7 +326,7 @@ export async function setup(root, flags = {}, dependencies = {}) {
     for (const file of files) if ((existsSync(file.path) ? readFileSync(file.path, 'utf8') : null) !== file.content) throw new Error(`Configuration changed during setup: ${file.path}. Rerun setup.`);
     step('Installing project integrations');
     ensureRuntime();
-    const legacyPlans = migrate ? new Map(agents.map(agent => [agent, planLegacyHookRemoval(root, agent)])) : new Map();
+    const legacyPlans = migrate ? new Map(agents.filter(agent => legacyAgents.includes(agent)).map(agent => [agent, planLegacyHookRemoval(root, agent)])) : new Map();
     return await transaction(root, files, async () => {
       if (flags.local) {
         // Local Brain data survives a configuration rollback and is never deleted by remove.
@@ -316,22 +336,28 @@ export async function setup(root, flags = {}, dependencies = {}) {
         }
       } else mergePreferences(root, { cloudBrain: { enabled: true, ...selected }, mindmuxCli: { ...preferences(root).mindmuxCli, server } });
       for (const { agent, plan } of plans) {
-        if (migrate) applyLegacyHookRemoval(legacyPlans.get(agent));
-        connect(root, agent, { availability: agent === 'codex' ? codexHooks : undefined, runtimePrepared: true });
-        writeAtomic(plan.path, plan.content);
+        if (legacyPlans.has(agent)) applyLegacyHookRemoval(legacyPlans.get(agent));
+        if (AGENTS.includes(agent)) connect(root, agent, { availability: agent === 'codex' ? codexHooks : undefined, runtimePrepared: true });
+        applyHostPlan(plan);
       }
       const next = { ...manifest, agents: { ...manifest.agents }, created, updatedAt: new Date().toISOString() };
       for (const { agent, plan } of plans) next.agents[agent] = plan.record;
       writeJson(setupPath(root), next);
       ignoreRuntime(root);
       const ignored = join(root, '.gitignore'); let text = readFileSync(ignored, 'utf8');
-      for (const entry of ['/.mcp.json', '/.codex/config.toml']) if (!text.split(/\r?\n/).includes(entry)) text += `${text.endsWith('\n') ? '' : '\n'}${entry}\n`;
+      const ignore = agents.some(agent => legacyAgents.includes(agent)) ? ['/.mcp.json', '/.codex/config.toml'] : [];
+      if (agents.includes('opencode')) ignore.push('/.opencode/plugins/mindmux/index.ts');
+      if (agents.includes('antigravity')) ignore.push('/.agents/mcp_config.json', '/.agents/rules/mindmux.md');
+      for (const entry of ignore) if (!text.split(/\r?\n/).includes(entry)) text += `${text.endsWith('\n') ? '' : '\n'}${entry}\n`;
       writeAtomic(ignored, text);
       step('Checking MCP launch and Brain recall');
-      const probe = await (dependencies.probe || probeMcp)(root);
+      const mcpProbes = await probeHostLaunchers(root, agents, dependencies.probe);
+      const failedProbe = mcpProbes.find(item => !item.connected || !item.recall);
+      if (failedProbe) throw new Error(`${failedProbe.agents.join(', ')} MCP check failed: ${failedProbe.error || 'recall verification failed'}`);
+      const probe = { connected: true, recall: true, toolCount: mcpProbes[0].toolCount };
       const pending = readJson(pendingPath, {});
       if (pending.brainId && pending.brainId === selected?.brainId) rmSync(pendingPath, { force: true });
-      return { ...(machine ? { status: 'ready', restartRequired: true, trustRequired: true } : {}), installed: true, project: root, binding: binding(root), agents, mcp: probe, codexHooks, warnings,
+      return { ...(machine ? { status: 'ready', restartRequired: true, trustRequired: true } : {}), installed: true, project: root, binding: binding(root), agents, mcp: probe, ...(mcpProbes.length > 1 ? { mcpProbes } : {}), codexHooks, warnings,
         next: 'Restart the selected Agent in this project and approve its MCP/project/hook trust prompts. For Codex, trust the project and review the installed hooks with /hooks.' };
     });
   } catch (error) {
@@ -355,20 +381,22 @@ export async function removeSetup(root, flags = {}, { lockHeld = false } = {}) {
 }
 async function removeSetupLocked(root, flags) {
   const manifest = readJson(setupPath(root), {});
-  const agents = agentsFrom(flags.agent || Object.keys(manifest.agents || {}).join(','));
+  const requested = agentsFrom(flags.agent || Object.keys(manifest.agents || {}).join(','));
+  requireModernOwnership(root, manifest.agents, flags.agent ? requested : undefined);
+  const agents = requested.filter(agent => Object.hasOwn(manifest.agents || {}, agent));
   if (!agents.length) return { removed: [], note: 'No setup-managed integrations. Existing connect-only integrations can be removed with disconnect.' };
   const runtime = join(root, '.mindmux/cli'); guardPath(root, runtime); mkdirSync(runtime, { recursive: true });
   const cleanup = () => {};
   const interrupt = () => process.exit(130), terminate = () => process.exit(143);
   process.on('SIGINT', interrupt); process.on('SIGTERM', terminate); process.once('exit', cleanup);
   try {
-    const plans = preflight(root, agents, manifest, false, true);
     const files = snapshot(root, pathsFor(root, agents));
+    const plans = preflight(root, agents, manifest, false, true);
     return await transaction(root, files, async () => {
       for (const { agent, plan } of plans) {
         if (!plan) continue;
-        connect(root, agent, { remove: true });
-        writeAtomic(plan.path, plan.content);
+        if (AGENTS.includes(agent)) connect(root, agent, { remove: true });
+        applyHostPlan(plan);
         delete manifest.agents[agent];
       }
       writeJson(setupPath(root), manifest);
@@ -396,7 +424,8 @@ export function planUninstallProject(root) {
     if (text.includes('<!-- BEGIN mindmux-cli -->')) agents.add(agent);
   }
   // Do not report success if a CLI MCP launcher lost its restoration record.
-  for (const agent of supported) {
+  requireModernOwnership(root, manifest.agents);
+  for (const agent of legacyAgents) {
     const state = hostState(root, agent), args = state.entry?.args;
     if (!manifest.agents?.[agent] && (state.text.includes('# BEGIN mindmux-cli MCP') ||
       (Array.isArray(args) && args.length === 4 && args[0] === '--project' && args[2] === 'mcp' && args[3] === 'serve') ||
@@ -405,7 +434,7 @@ export function planUninstallProject(root) {
     }
   }
   const names = [...agents].sort();
-  if (names.some(agent => !AGENTS.includes(agent))) throw new Error('Unknown integration agent. Review ownership before uninstalling.');
+  if (names.some(agent => !managedAgents.includes(agent))) throw new Error('Unknown integration agent. Review ownership before uninstalling.');
   const plans = preflight(root, names, manifest, false, true, false, true);
   const files = snapshot(root, pathsFor(root, names));
   return { project: root, agents: names, fingerprint: fingerprint(files),
@@ -417,11 +446,13 @@ export async function removeUninstallProject(root, expected) {
   if (JSON.stringify(current) !== JSON.stringify(expected)) throw new Error('Project configuration changed after the uninstall preview. Run uninstall again.');
   if (!current.agents.length) return { removed: [], status: 'unconfigured' };
   const manifest = readJson(setupPath(root), {});
+  const files = snapshot(root, pathsFor(root, current.agents));
+  if (fingerprint(files) !== current.fingerprint) throw new Error('Project configuration changed after the uninstall preview. Run uninstall again.');
   const plans = preflight(root, current.agents, manifest, false, true, false, true);
-  return transaction(root, snapshot(root, pathsFor(root, current.agents)), async () => {
+  return transaction(root, files, async () => {
     for (const { agent, plan } of plans) {
-      connect(root, agent, { remove: true });
-      if (plan) { writeAtomic(plan.path, plan.content); delete manifest.agents[agent]; }
+      if (AGENTS.includes(agent)) connect(root, agent, { remove: true });
+      if (plan) { applyHostPlan(plan); delete manifest.agents[agent]; }
     }
     if (existsSync(setupPath(root))) writeJson(setupPath(root), manifest);
     return { removed: current.agents, status: 'removed', restoredMcp: current.restoredMcp };
