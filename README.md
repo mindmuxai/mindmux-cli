@@ -1,6 +1,6 @@
 # MindMux CLI
 
-`mmx` gives your coding agent a project Brain: persistent knowledge it can read while working and update as decisions settle. Connect Claude Code or Codex to a Cloud or local Brain with one setup command.
+`mmx` gives your coding agent a project Brain: persistent knowledge it can read while working and update as decisions settle. Connect Claude Code, Codex, OpenCode 2.x, or Antigravity CLI to a Cloud or local Brain with one setup command.
 
 ## Install
 
@@ -27,9 +27,9 @@ cd /path/to/your/project
 mmx setup
 ```
 
-Use the arrow keys and Enter to choose your agent, Workspace and Project, or create a new Project. Setup handles browser login, project MCP configuration, instructions and hooks, then checks the connection.
+Use the arrow keys and Enter to choose your agent, Workspace and Project, or create a new Project. Setup handles browser login, the agent’s project configuration, then checks the connection.
 
-**Restart your agent and approve its trust prompts.** In Codex, also review the installed hooks with `/hooks`. You can then work as usual: the agent receives relevant Brain context and is guided to save confirmed decisions. You do not need to mention Brain in every request.
+**Restart your agent and approve its trust prompts.** In Codex, also review the installed hooks with `/hooks`. You can then work as usual: the agent can retrieve project knowledge and save confirmed decisions. You do not need to mention Brain in every request.
 
 Want a local Brain without Cloud login? Run `mmx setup --local` instead.
 

@@ -17,6 +17,7 @@ const managedPaths = new Set([
   '.mcp.json', '.codex/config.toml', '.codex/hooks.json', '.codex/hooks/brain-session-start',
   '.claude/settings.json', '.claude/settings.local.json', '.claude/hooks/brain-session-start',
   'AGENTS.md', 'CLAUDE.md', '.cursor/hooks.json', '.cursor/rules/mindmux.mdc',
+  '.opencode/plugins/mindmux/index.ts', '.agents/mcp_config.json', '.agents/rules/mindmux.md',
 ]);
 function guard(root, path) {
   const rel = relative(root, path);

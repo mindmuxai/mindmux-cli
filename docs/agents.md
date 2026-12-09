@@ -18,9 +18,11 @@ Manual users can [pause automatic memory](setup.md#pause-automatic-memory-for-te
 | --- | --- | --- | --- |
 | Claude Code | SessionStart context, including supported resume/compaction boundaries | UserPromptSubmit retrieval and injection | Stop records unverified completion; no continuation |
 | Codex | SessionStart hook; restores active review after compaction | UserPromptSubmit recall and pre-answer review | Stop records completed/deferred/missed review; no continuation |
+| OpenCode 2.x | Project plugin registers MCP | Current model request receives context from the latest user message | Agent reviews confirmed knowledge before finishing |
+| Antigravity CLI | Project rules and eager MCP tool | Agent checks Brain status and retrieves relevant knowledge through MCP | Agent reviews confirmed knowledge before finishing |
 | Cursor local agent | sessionStart base context | beforeSubmitPrompt retrieval; first preToolUse delivers relevant context | Stop records unverified completion; no follow-up |
 
-Unified `setup` supports Claude Code and Codex. To install Cursor rules and hooks separately, first bind or initialize a Brain, then run:
+Unified `setup` supports Claude Code, Codex, OpenCode 2.x, and Antigravity CLI. To install Cursor rules and hooks separately, first bind or initialize a Brain, then run:
 
 ```bash
 mmx connect --agent cursor

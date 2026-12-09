@@ -4,11 +4,19 @@ import { input, select } from '@inquirer/prompts';
 export function createSetupPrompts(context = { input: process.stdin, output: process.stderr }) {
   const choose = (message, choices, initial) => select({ message, choices, default: initial, pageSize: 10 }, context);
   return {
-    agents: installed => choose('Which agents should be connected?', [
-      { name: 'Claude Code', value: 'claude-code' },
-      { name: 'Codex', value: 'codex' },
-      { name: 'Claude Code and Codex', value: 'claude-code,codex' },
-    ], installed.join(',') || 'claude-code,codex'),
+    agents: installed => {
+      const choices = [
+        { name: 'Claude Code', value: 'claude-code' },
+        { name: 'Codex', value: 'codex' },
+        { name: 'Claude Code and Codex', value: 'claude-code,codex' },
+        { name: 'OpenCode 2.x', value: 'opencode' },
+        { name: 'Antigravity CLI', value: 'antigravity' },
+        { name: 'OpenCode and Antigravity CLI', value: 'opencode,antigravity' },
+      ];
+      const initial = installed.join(',') || 'claude-code,codex';
+      if (!choices.some(item => item.value === initial)) choices.push({ name: 'All detected agents', value: initial });
+      return choose('Which agents should be connected?', choices, initial);
+    },
     choose,
     confirm: message => choose(message, [
       { name: 'Cancel', value: false },

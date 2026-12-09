@@ -8,7 +8,7 @@ Once `mmx` is installed, `mmx --skill` prints its portable operating guide, incl
 
 ## Install once
 
-1. Identify the intended project directory and current host agent (`codex` or `claude-code`). If unclear, ask. Do not configure the user's home directory or unrelated hosts.
+1. Identify the intended project directory and current host agent (`codex`, `claude-code`, `opencode`, or `antigravity`). If unclear, ask. Do not configure the user's home directory or unrelated hosts.
 2. Check Node.js >=22 and macOS/Linux. Native Windows shells are not supported.
 3. Check `command -v mmx` and `mmx --version`. Respect an existing installation's manager and source. Do not replace a source checkout or install a second global copy automatically.
 4. For a new installation, use `npm install -g @mindmux/cli@latest` or `pnpm add -g @mindmux/cli@latest`. Do not install a project dependency or use a temporary `npx` installation: generated launchers need a persistent executable path. Do not use `sudo` automatically. Resolve missing global bin/PATH configuration before continuing.
@@ -35,7 +35,7 @@ Run commands in the intended project (or provide an explicit `--project PATH`). 
 
 ```sh
 mmx setup -agent --agent codex
-# For Claude Code, use --agent claude-code instead.
+# Use the current host ID for Claude Code, OpenCode 2.x, or Antigravity CLI.
 ```
 
 `-agent` is shorthand for `--non-interactive --json` and never opens a terminal menu. It is distinct from `--agent NAME`, which selects the host integration. Plain `mmx setup` retains its interactive wizard. The long form remains supported. Inspect `status` and `step` after every invocation. Input-required responses exit zero and always report `installed: false`; they are not success. Errors exit nonzero with `status: "error"`. Preserve the selected agent/server/project flags across retries. Pass IDs as separate, properly quoted process arguments; never build executable shell text from returned names or URLs.

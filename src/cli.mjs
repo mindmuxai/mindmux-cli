@@ -10,7 +10,10 @@ import { localCommand, withBrain, prepareRootBody } from './brain.mjs';
 import { withCloud, withAuthLock, login, credentialPath } from './cloud.mjs';
 import { connectProject } from './integrations.mjs';
 import { runHook } from './hooks.mjs';
+import { hookProjectMatches } from './hook-scope.mjs';
+import { MODERN_AGENTS } from './modern-hosts.mjs';
 import { recall } from './recall.mjs';
+import { assertBrainTarget } from './target-key.mjs';
 import { contentHash } from './write-recovery.mjs';
 import { reviewedWrite, finishReview, recoverReviewedWrite } from './review.mjs';
 
@@ -20,7 +23,8 @@ Setup:
   mmx schema [COMMAND...]                  inspect command metadata as JSON (offline)
   mmx pause | resume                       manually pause/resume automatic memory in this project
   mmx --skill                              print the self-contained Agent Skill (Markdown; read-only)
-  mmx setup [--agent claude-code,codex]      login, choose Brain, install MCP + rules/hooks
+  mmx setup [--agent NAME[,NAME]]           login, choose Brain, install agent integration
+    Setup agents: claude-code, codex, opencode (2.x), antigravity
   mmx setup --local --agent codex --yes     local Brain without Cloud login
   mmx setup --json                         return detailed setup results as JSON
   mmx setup -agent                        resumable Agent setup (alias: --non-interactive --json)
@@ -182,6 +186,7 @@ For optional local data/login deletion and manual recovery, see docs/uninstall.m
   }
   if ((flags.help && pos[0] === 'update') || (pos[0] === 'help' && pos[1] === 'update')) { console.log(UPDATE_HELP); return; }
   if (flags.help || pos[0] === 'help' || (!pos.length && (!process.stdin.isTTY || !process.stderr.isTTY || flags.json || flags.yes))) { console.log(HELP); return; }
+  const callerCwd = process.cwd();
   let root;
   try { root = realpathSync(flags.project ? resolve(flags.project) : projectRoot()); process.chdir(root); }
   catch (cause) { throw new CliError('PROJECT_UNAVAILABLE', 'Project directory is unavailable.', { next: 'Use --project with an existing project directory.', cause }); }
@@ -257,7 +262,7 @@ For optional local data/login deletion and manual recovery, see docs/uninstall.m
     if (flags.json) output(result);
     else if (command === 'remove') console.log(result.removed.length ? `Removed connections for ${result.removed.join(', ')}. Brain data, binding and login are kept.` : result.note);
     else {
-      const agents = result.agents.map(agent => ({ 'claude-code': 'Claude Code', codex: 'Codex' })[agent] || agent).join(' and ');
+      const agents = result.agents.map(agent => ({ 'claude-code': 'Claude Code', codex: 'Codex', opencode: 'OpenCode', antigravity: 'Antigravity CLI' })[agent] || agent).join(' and ');
       const project = result.binding.kind === 'cloud' ? result.binding.name : basename(result.project);
       const codexNote = result.agents.includes('codex') ? '\nIn Codex, trust this project and review the new or changed hooks with /hooks.' : '';
       console.log(`\n✓ MindMux is ready.\n\nProject: ${project}\nConfigured for: ${agents}\n\nRestart ${agents} in this project and approve any trust prompts to get started.${codexNote}`);
@@ -265,6 +270,10 @@ For optional local data/login deletion and manual recovery, see docs/uninstall.m
     return;
   }
   if (command === 'mcp' && action === 'serve') {
+    const host = MODERN_AGENTS.includes(process.env.MINDMUX_PROJECT_HOST) ? process.env.MINDMUX_PROJECT_HOST : undefined;
+    if (host && !hookProjectMatches(root, { cwd: callerCwd })) {
+      throw new Error('MindMux MCP launcher belongs to another project. Run mmx setup from this project to bind its own Brain.');
+    }
     const { serveMcp } = await import('./mcp-server.mjs');
     await serveMcp(root); return;
   }
@@ -272,6 +281,7 @@ For optional local data/login deletion and manual recovery, see docs/uninstall.m
     let input;
     try { input = JSON.parse((await stdin()) || '{}'); }
     catch { output({}); return; }
+    if (flags.agent === 'opencode' && action === 'scope') { output({ matches: hookProjectMatches(root, input) }); return; }
     output(await runHook(root, flags.agent, action, input)); return;
   }
   if (command === 'login') {
@@ -368,18 +378,24 @@ For optional local data/login deletion and manual recovery, see docs/uninstall.m
     }
     ignoreRuntime(root); output(binding(root)); return;
   }
-  if (command === 'brain' && action === 'status') { validateBrainArguments(action, rest, flags); output({ ...binding(root), automation: automation(root) }); return; }
+  const mcpBinding = command === 'brain' && process.env.MINDMUX_MCP_BINDING_KEY
+    ? { target: binding(root), bindingKey: process.env.MINDMUX_MCP_BINDING_KEY } : undefined;
+  if (mcpBinding) assertBrainTarget(root, mcpBinding);
+  if (command === 'brain' && action === 'status') {
+    validateBrainArguments(action, rest, flags);
+    output({ ...(mcpBinding?.target || binding(root)), automation: automation(root) }); return;
+  }
   if (command === 'brain' && action === 'review') {
     validateBrainArguments(action, rest, flags);
-    output(await finishReview(root, { token: flags['review-token'], outcome: flags.outcome, reason: flags.reason, id: flags.id })); return;
+    output(await finishReview(root, { token: flags['review-token'], outcome: flags.outcome, reason: flags.reason, id: flags.id }, mcpBinding)); return;
   }
   if (command === 'brain') {
     // Validate before opening a connection or waiting on stdin.
     validateBrainArguments(action, rest, flags);
-    let content, expectedBinding;
+    let content, expectedBinding = mcpBinding;
     if (['create', 'update', 'update-root'].includes(action)) content = await body();
     if (action === 'update-root') {
-      const prepared = await prepareRootBody(root, rest[0], content);
+      const prepared = await prepareRootBody(root, rest[0], content, expectedBinding);
       content = prepared.body;
       expectedBinding = prepared.binding;
     }

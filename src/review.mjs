@@ -1,5 +1,5 @@
 import { guardPath } from './host-config.mjs';
-import { targetKey } from './target-key.mjs';
+import { assertBrainTarget, targetKey } from './target-key.mjs';
 export { targetKey } from './target-key.mjs';
 import { verifiedWrite, recoverWrite, contentHash } from './write-recovery.mjs';
 import { CliError } from './errors.mjs';
@@ -180,12 +180,13 @@ export async function reviewedWrite(root, token, brain, resource, run, intent) {
   });
 }
 
-export async function finishReview(root, { token, outcome, reason, id }) {
+export async function finishReview(root, { token, outcome, reason, id }, expectedBinding) {
   if (!['saved', 'no-changes', 'already-covered', 'deferred', 'delegated'].includes(outcome)) throw new Error('Review outcome must be saved, no-changes, already-covered, deferred or delegated.');
   if (typeof reason !== 'string' || !reason.trim() || reason.length > 1000 || /[\r\n\0]/.test(reason)) throw new Error('Review requires a single-line --reason (1–1000 characters).');
-  if (!token && outcome === 'delegated') return delegationResult(root, issueDelegation(root, reason));
+  if (!token && outcome === 'delegated') return delegationResult(root, issueDelegation(root, reason, expectedBinding));
   const session = tokenSession(root, token);
   return locked(root, session, async (state, save) => {
+    if (expectedBinding) assertBrainTarget(root, expectedBinding);
     const receipt = { outcome, reason: reason.trim(), ...(id ? { id } : {}) };
     // Permit an exact retry after completion, but never rewrite an old receipt.
     if (automationMatches(root, state.automationRevision || 'initial') && state.token === token && state.targetKey === targetKey(root) && state.expiresAt > Date.now() && ['completed', 'delegated'].includes(state.status)
@@ -253,12 +254,13 @@ export async function recoverReviewedWrite(root, token, brain, id) {
 
 // This is a scoped maintenance receipt, never an Agent launcher or an authority
 // grant. The host/model chooses whether and how to use a native subagent.
-function issueDelegation(root, reason) {
+function issueDelegation(root, reason, expectedBinding) {
   guardPath(root, directory(root));
   const policy = automation(root);
   if (policy.paused || binding(root).kind === 'unbound') throw new CliError('DELEGATION_UNAVAILABLE', 'Select a Brain and enable automatic memory before registering delegated maintenance.');
   const token = randomBytes(32).toString('hex'), session = hash('delegation:' + token);
-  const state = { kind: 'delegation', token, session, targetKey: targetKey(root), automationRevision: policy.revision,
+  if (expectedBinding) assertBrainTarget(root, expectedBinding);
+  const state = { kind: 'delegation', token, session, targetKey: expectedBinding?.bindingKey || targetKey(root), automationRevision: policy.revision,
     status: 'active', createdAt: new Date().toISOString(), expiresAt: Date.now() + 15 * 60 * 1000, writes: [], reason: reason.trim() };
   writeJson(statePath(root, session), state);
   writeJson(join(directory(root), 'tokens', `${token}.json`), { session });

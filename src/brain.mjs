@@ -1,7 +1,7 @@
 import { CliError } from './errors.mjs';
 import { createRequire } from 'node:module';
-import { dirname, join } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, rmSync } from 'node:fs';
@@ -14,9 +14,11 @@ import { rootBodyForWrite } from './brain-contract.mjs';
 const require = createRequire(import.meta.url);
 export const brainPackage = dirname(require.resolve('@mindmux/brain-md/package.json'));
 export const brainBin = join(brainPackage, 'skills/brain-page/bin/brain.mjs');
-const lib = () => import(pathToFileURL(join(brainPackage, 'skills/brain-page/lib/brain.mjs')).href);
-export function localCommand(root, args, input = '') {
-  const result = spawnSync(process.execPath, [brainBin, ...args], { cwd: root, input, encoding: 'utf8', timeout: 6000, maxBuffer: 4 * 1024 * 1024 });
+export const localBrainLibrary = () => import(pathToFileURL(join(brainPackage, 'skills/brain-page/lib/brain.mjs')).href);
+export function localCommand(root, args, input = '', expectedBinding) {
+  const entry = expectedBinding ? fileURLToPath(new URL('./bound-local-command.mjs', import.meta.url)) : brainBin;
+  const env = expectedBinding ? { ...process.env, MINDMUX_LOCAL_BINDING_KEY: expectedBinding.bindingKey } : process.env;
+  const result = spawnSync(process.execPath, [entry, ...args], { cwd: root, env, input, encoding: 'utf8', timeout: 6000, maxBuffer: 4 * 1024 * 1024 });
   if (result.error) throw result.error;
   if (result.status !== 0) throw new Error(result.stderr.trim() || result.stdout.trim() || 'Local Brain operation failed.');
   return result.stdout.trim();
@@ -27,14 +29,15 @@ const version = raw => createHash('sha256').update(raw).digest('hex');
 
 // Preflight before entering a mutation/review or opening a Cloud connection.
 // Only local historic Roots without an H1 can supply a stored fallback title.
-export async function prepareRootBody(root, slug, body) {
-  const target = requireBinding(root), bindingKey = targetKey(root);
+export async function prepareRootBody(root, slug, body, expectedBinding) {
+  const { target, bindingKey } = expectedBinding || { target: requireBinding(root), bindingKey: targetKey(root) };
+  assertBrainTarget(root, { target, bindingKey });
   let legacyRoot;
   if (target.kind === 'local') {
     rootCheck(slug);
     const path = join(target.directory, `${slug}.md`);
     if (existsSync(path)) {
-      const api = await lib();
+      const api = await localBrainLibrary();
       assertBrainTarget(root, { target, bindingKey });
       legacyRoot = api.loadDoc(path);
     }
@@ -97,11 +100,13 @@ export async function withBrain(root, run, expectedBinding) {
     });
   });
   if (process.cwd() !== root) throw new Error('Local adapter must run from the project root.');
-  const api = await lib();
+  const api = await localBrainLibrary();
   checkTarget();
+  if (resolve(api.BRAIN_DIR) !== target.directory) throw new CliError('BINDING_CHANGED', 'Local Brain directory changed while opening the adapter.');
   const normalize = doc => ({ ...doc.frontmatter, id: doc.id, version: version(doc.raw),
     compiledTruth: api.extractSection(doc.body, 'compiled_truth'), raw: doc.raw,
     summary: pageSummary(api.extractSection(doc.body, 'compiled_truth'), doc.frontmatter.title) });
+  const callLocal = (args, body) => localCommand(root, args, body, { target, bindingKey });
   const read = id => { idCheck(id); return normalize(api.loadDoc(join(target.directory, 'pages', `${id}.md`))); };
   const list = () => api.listPages().filter(p => p.frontmatter.status === 'active').map(normalize);
   const checkVersion = (current, expected) => {
@@ -114,6 +119,7 @@ export async function withBrain(root, run, expectedBinding) {
   };
   return run({ target, bindingKey, list, read, index,
     reindex: () => localMutation(root, () => {
+      checkTarget();
       api.reindexBrain();
       return { ...index(), generated: true };
     }),
@@ -121,27 +127,27 @@ export async function withBrain(root, run, expectedBinding) {
     readRoot: slug => { rootCheck(slug); const doc = api.loadDoc(join(target.directory, `${slug}.md`)); return { slug, body: doc.body, version: version(doc.raw) }; },
     search: query => list().filter(p => `${p.title}\n${p.compiledTruth}`.toLowerCase().includes(query.toLowerCase())),
     create: args => localMutation(root, () => {
-      localCommand(root, ['create-page', '--id', args.id, '--category', args.category, '--title', args.title, '--status', args.status || 'active', '--source', args.creationSummary || 'MindMux CLI']);
-      localCommand(root, ['update-truth', '--id', args.id, '--summary', args.creationSummary || 'Capture settled knowledge'], args.compiledTruth);
+      callLocal(['create-page', '--id', args.id, '--category', args.category, '--title', args.title, '--status', args.status || 'active', '--source', args.creationSummary || 'MindMux CLI']);
+      callLocal(['update-truth', '--id', args.id, '--summary', args.creationSummary || 'Capture settled knowledge'], args.compiledTruth);
       return read(args.id);
     }),
     update: args => localMutation(root, () => {
       checkVersion(read(args.id), args.expectedVersion);
-      localCommand(root, ['update-truth', '--id', args.id, '--summary', args.timelineEntry.summary, '--source', args.timelineEntry.source || 'MindMux CLI'], args.compiledTruth);
+      callLocal(['update-truth', '--id', args.id, '--summary', args.timelineEntry.summary, '--source', args.timelineEntry.source || 'MindMux CLI'], args.compiledTruth);
       return read(args.id);
     }),
     append: args => localMutation(root, () => {
       idCheck(args.id);
-      localCommand(root, ['append-timeline', '--id', args.id, '--kind', args.entry.kind, '--summary', args.entry.summary, '--source', args.entry.source || 'MindMux CLI']);
+      callLocal(['append-timeline', '--id', args.id, '--kind', args.entry.kind, '--summary', args.entry.summary, '--source', args.entry.source || 'MindMux CLI']);
       return read(args.id);
     }),
-    archive: id => localMutation(root, () => { idCheck(id); localCommand(root, ['archive-page', '--id', id]); return read(id); }),
+    archive: id => localMutation(root, () => { idCheck(id); callLocal(['archive-page', '--id', id]); return read(id); }),
     updateRoot: args => localMutation(root, () => {
       rootCheck(args.slug);
       const path = join(target.directory, `${args.slug}.md`);
       checkVersion({ version: existsSync(path) ? version(api.loadDoc(path).raw) : 'new' }, args.expectedVersion);
       const body = rootBodyForWrite(args.body, existsSync(path) ? api.loadDoc(path) : undefined);
-      localCommand(root, ['update-root', args.slug], body);
+      callLocal(['update-root', args.slug], body);
       return { slug: args.slug, version: version(api.loadDoc(path).raw) };
     }),
   });

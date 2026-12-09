@@ -69,6 +69,8 @@ Inspect these files relative to **each project root**. Empty configuration files
 | --- | --- | --- |
 | Claude Code | `.mcp.json`; `.claude/settings.local.json`; legacy `.claude/settings.json` | The CLI launcher under `mcpServers.mindmux` is removed or the previous MCP restored. No CLI-owned commands remain in `SessionStart`, `UserPromptSubmit` or `Stop`. |
 | Codex | `.codex/config.toml`; `.codex/hooks.json` | The CLI launcher under `mcp_servers.mindmux_cli` is removed or the previous MCP restored. No CLI-owned `SessionStart`, `UserPromptSubmit`, `Stop` or `Interrupt` commands remain. |
+| OpenCode 2.x | `.opencode/plugins/mindmux/index.ts` | The removed project plugin no longer registers the MindMux MCP or injects context. |
+| Antigravity CLI | `.agents/mcp_config.json`; `.agents/rules/mindmux.md` | The MindMux MCP entry and managed rule are removed. Other MCP entries are preserved. |
 | Cursor | `.cursor/hooks.json`; `.cursor/rules/mindmux.mdc` | No CLI-owned `sessionStart`, `beforeSubmitPrompt`, `preToolUse` or `stop` commands/rules remain. `connect` does not install a Cursor MCP server; remove separately installed MCP entries through Cursor. |
 
 Older CLI releases also wrote blocks between `<!-- BEGIN mindmux-cli -->` and `<!-- END mindmux-cli -->` in `AGENTS.md` / `CLAUDE.md`; cleanup removes recognized owned blocks while preserving user instructions. Current Claude Code and Codex setup is hook-only.

@@ -29,18 +29,21 @@ export async function status(root, flags = {}, dependencies = {}) {
     try {
       report.live = await (dependencies.withBrain || withBrain)(root, async brain => ({ accessible: true, activePages: (await brain.list()).length }));
     } catch (error) { report.live = { accessible: false, error: error.message }; }
-    if (report.live.accessible && report.mcp.some(item => item.configured)) {
-      try {
-        const probe = dependencies.probe || (await import('./mcp-server.mjs')).probeMcp;
-        report.mcpProbe = await probe(root);
-      } catch (error) { report.mcpProbe = { connected: false, error: error.message }; }
+    const configured = report.mcp.filter(item => item.configured).map(item => item.agent);
+    if (report.live.accessible && configured.length) {
+      const { probeHostLaunchers } = await import('./mcp-server.mjs');
+      const probes = await probeHostLaunchers(root, configured, dependencies.probe);
+      const failure = probes.find(item => !item.connected || !item.recall);
+      const { agents, ...first } = probes[0];
+      report.mcpProbe = failure ? { connected: false, error: failure.error || 'Recall verification failed.' } : first;
+      if (probes.length > 1) report.mcpProbes = probes;
     }
   }
   return report;
 }
 
 export function formatStatus(report) {
-  const names = { 'claude-code': 'Claude Code', codex: 'Codex', cursor: 'Cursor' };
+  const names = { 'claude-code': 'Claude Code', codex: 'Codex', cursor: 'Cursor', opencode: 'OpenCode', antigravity: 'Antigravity CLI' };
   const lines = ['MindMux status', '', `Brain: ${report.binding.kind === 'cloud' ? report.binding.name || report.binding.brainId : report.binding.kind === 'local' ? report.binding.directory : 'Not selected'}`];
   if (report.runtime?.installed) lines.push(`Integration runtime: ${report.runtime.version || 'unknown'} (${report.runtime.ready ? 'ready' : 'needs repair'}); management CLI: ${report.runtime.managementVersion}`);
   lines.push(`Automatic memory: ${report.automation?.paused ? 'Paused; run mmx resume to restore automatic hooks' : 'Enabled'}`);
@@ -51,7 +54,8 @@ export function formatStatus(report) {
   if (!report.mcp.length) lines.push('Agents: Not configured; run mmx setup');
   for (const item of report.mcp) {
     const rules = report.integrations.find(i => i.agent === item.agent);
-    lines.push(`${names[item.agent] || item.agent}: ${item.configured && item.executablePresent && !rules?.hookConflicts?.length && rules?.guidanceReady && rules?.hookCommandsPresent && rules?.executablePresent ? 'Configured' : 'Configuration needs attention; run mmx doctor'}`);
+    const ready = item.mode ? item.guidanceReady : !rules?.hookConflicts?.length && rules?.guidanceReady && rules?.hookCommandsPresent && rules?.executablePresent;
+    lines.push(`${names[item.agent] || item.agent}: ${item.configured && item.executablePresent && ready ? 'Configured' : 'Configuration needs attention; run mmx doctor'}`);
   }
   lines.push(`Connection check: ${report.live ? report.live.accessible ? 'Brain reachable' + (report.mcpProbe?.recall ? '; MCP launch and recall passed' : '') : `Failed: ${report.live.error}` : 'Not run; use mmx status --online'}`);
   if (report.mcpProbe?.connected === false) lines.push(`MCP check: Failed: ${report.mcpProbe.error}`);

@@ -9,7 +9,8 @@ import { homedir } from 'node:os';
 import { createHash } from 'node:crypto';
 import { homeDir, preferences, preferencesPath, readJson, writeJson } from './storage.mjs';
 import { AGENTS, connect, integrationFiles, managedBlock, discoverHookAgents } from './integrations.mjs';
-import { guardPath, planHost, hostState } from './host-config.mjs';
+import { guardPath, planHost, hostState, requireModernOwnership } from './host-config.mjs';
+import { MODERN_AGENTS } from './modern-hosts.mjs';
 import { removeSetup } from './setup.mjs';
 import { brainPackage } from './brain.mjs';
 import { createSetupPrompts } from './prompts.mjs';
@@ -32,12 +33,17 @@ function cleanPlan(root, flags) {
   const prefs = preferences(root);
   const setup = readJson(join(runtime, 'setup.json'), {});
   const integrations = readJson(join(runtime, 'integrations.json'), {});
+  requireModernOwnership(root, setup.agents);
   const markedAgents = AGENTS.filter(agent => {
     const { rules } = integrationFiles(root, agent); guardPath(root, rules);
     return existsSync(rules) && readFileSync(rules, 'utf8').includes('<!-- BEGIN mindmux-cli -->');
   });
   const agents = [...new Set([...Object.keys(setup.agents || {}), ...Object.keys(integrations), ...markedAgents, ...discoverHookAgents(root)])];
   for (const agent of agents) {
+    if (MODERN_AGENTS.includes(agent) && setup.agents?.[agent]) {
+      planHost(root, agent, setup.agents[agent], { remove: true });
+      continue;
+    }
     if (!AGENTS.includes(agent)) throw new Error(`Unknown integration in cleanup manifest: ${agent}`);
     if (agent !== 'cursor' && !setup.agents?.[agent]) {
       const state = hostState(root, agent), args = state.entry?.args;
@@ -113,7 +119,7 @@ export async function clean(root, flags = {}, dependencies = {}) {
     // A reset-gate wait can outlive the confirmation-time configuration.
     if (JSON.stringify(cleanPlan(root, flags)) !== JSON.stringify(plan)) throw new Error('Configuration changed during confirmation. Run clean again.');
     await removeSetup(root, {}, { lockHeld: true });
-    for (const agent of plan.agents) {
+    for (const agent of plan.agents.filter(agent => AGENTS.includes(agent))) {
       if (!plan.setup.agents?.[agent]) connect(root, agent, { remove: true });
       const files = integrationFiles(root, agent);
       if (existsSync(files.rules) && !readFileSync(files.rules, 'utf8').trim()) rmSync(files.rules);
@@ -124,6 +130,7 @@ export async function clean(root, flags = {}, dependencies = {}) {
       }
     }
     for (const [agent, record] of Object.entries(plan.setup.agents || {})) {
+      if (MODERN_AGENTS.includes(agent)) continue;
       const file = join(root, agent === 'codex' ? '.codex/config.toml' : '.mcp.json');
       if (!record.original && existsSync(file) && (agent === 'codex' ? !readFileSync(file, 'utf8').trim() : !Object.keys(readJson(file, {})).length)) rmSync(file);
     }

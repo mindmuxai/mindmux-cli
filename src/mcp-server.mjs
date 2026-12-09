@@ -8,12 +8,14 @@ import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprot
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { execFile } from 'node:child_process';
+import { realpathSync } from 'node:fs';
 import { join } from 'node:path';
 import { requireBinding, writeJson } from './storage.mjs';
 import { withCloud } from './cloud.mjs';
 import { CLI_BIN } from './integrations.mjs';
 import { MEMORY_POLICY } from './agent-policy.mjs';
-import { targetKey } from './review.mjs';
+import { assertBrainTarget, targetKey } from './target-key.mjs';
+import { MODERN_AGENTS } from './modern-hosts.mjs';
 
 const operations = Object.keys(BRAIN_OPERATIONS);
 const brainTool = {
@@ -31,10 +33,13 @@ When a hook supplies reviewToken, pass it on mutations, then operation=review be
     }),
   },
 };
-export function runBrainTool(root, args = {}) {
+export function runBrainTool(root, args = {}, bindingKey) {
   if (!operations.includes(args.operation)) throw usageError('Unknown Brain operation.');
   if (Object.keys(args).some(key => !['operation', ...BRAIN_OPERATIONS[args.operation].fields].includes(key))) throw usageError('Unknown Brain argument.');
   for (const [key, value] of Object.entries(args)) if (typeof value !== 'string') throw usageError(`${key} must be a string.`);
+  // The CLI resolves project aliases before it checks the same binding key.
+  root = realpathSync(root);
+  bindingKey ??= targetKey(root);
   const argv = [CLI_BIN, '--project', root, '--json', 'brain', args.operation];
   const positional = [];
   if (args.operation === 'recover') positional.push(args.operationId || '');
@@ -48,7 +53,7 @@ export function runBrainTool(root, args = {}) {
   }
   if (positional.length) argv.push('--', ...positional);
   return new Promise((resolve, reject) => {
-    const child = execFile(process.execPath, argv, { cwd: root, timeout: 25000, maxBuffer: 4 * 1024 * 1024 }, (error, stdout, stderr) => {
+    const child = execFile(process.execPath, argv, { cwd: root, env: { ...process.env, MINDMUX_MCP_BINDING_KEY: bindingKey }, timeout: 25000, maxBuffer: 4 * 1024 * 1024 }, (error, stdout, stderr) => {
       if (error) {
         let result;
         try { result = JSON.parse(stdout); } catch {}
@@ -68,20 +73,24 @@ export function runBrainTool(root, args = {}) {
 }
 
 export async function serveMcp(root) {
+  const host = MODERN_AGENTS.includes(process.env.MINDMUX_PROJECT_HOST) ? process.env.MINDMUX_PROJECT_HOST : undefined;
   const target = requireBinding(root);
+  // Antigravity adds toolSummary to the outer schema. A strict oneOf branch would reject it.
+  const { oneOf, ...flatSchema } = brainTool.inputSchema;
+  const advertisedTool = host === 'antigravity' ? { ...brainTool, inputSchema: flatSchema } : brainTool;
   const key = targetKey(root);
-  const ensureTarget = () => {
-    if (targetKey(root) !== key) throw new Error('Project binding changed. Restart the MindMux MCP server.');
-  };
+  const ensureTarget = () => assertBrainTarget(root, { target, bindingKey: key });
   const server = new Server({ name: 'mindmux-cli', version: VERSION }, { capabilities: { tools: {} },
     instructions: `MindMux Project Brain. The explicit binding is ${target.kind === 'cloud' ? target.brainId : target.directory}. Cloud tools share CLI login.
 ${MEMORY_POLICY}
 Use the advertised schemas for parameters. If a hook supplies a reviewToken, include it on facade mutations and register the truthful review outcome before the final answer. Raw Cloud tools cannot register this evidence.` });
+  ensureTarget();
   server.setRequestHandler(ListToolsRequestSchema, async () => {
     ensureTarget();
-    if (target.kind !== 'cloud') return { tools: [brainTool] };
+    if (host || target.kind !== 'cloud') return { tools: [advertisedTool] };
     return withCloud(target.server, async call => {
       const { tools } = await call.listTools();
+      ensureTarget();
       return { tools: [brainTool, ...tools.filter(tool => tool.name !== brainTool.name).map(tool => {
         if (!tool.inputSchema?.properties?.brainId) return tool;
         return { ...tool, inputSchema: { ...tool.inputSchema,
@@ -94,9 +103,9 @@ Use the advertised schemas for parameters. If a hook supplies a reviewToken, inc
     const client = server.getClientVersion()?.name;
     if (!client || client === 'mindmux-setup-check') return;
     // Diagnostics must never turn a completed write into an apparent failure.
-    try { writeJson(join(root, '.mindmux/cli/last-mcp-tool.json'), {
+    try { writeJson(join(root, '.mindmux/cli', host ? `last-mcp-${host}.json` : 'last-mcp-tool.json'), {
       time: new Date().toISOString(), targetKey: key,
-      event: 'tool-call', status: 'success', client, tool, ...(operation ? { operation } : {}),
+      event: 'tool-call', status: 'success', client, tool, ...(host ? { agent: host } : {}), ...(operation ? { operation } : {}),
     }); } catch {}
   };
   server.setRequestHandler(CallToolRequestSchema, async request => {
@@ -104,13 +113,16 @@ Use the advertised schemas for parameters. If a hook supplies a reviewToken, inc
       ensureTarget();
       const { name, arguments: args = {} } = request.params;
       if (name === brainTool.name) {
-        const result = await runBrainTool(root, args);
+        const input = { ...args };
+        if (host === 'antigravity') delete input.toolSummary;
+        const result = await runBrainTool(root, input, key);
         record(name, args.operation);
         return { content: [{ type: 'text', text: JSON.stringify(result) }] };
       }
-      if (target.kind !== 'cloud') throw new Error('Unknown tool.');
+      if (host || target.kind !== 'cloud') throw new Error('Unknown tool.');
       const result = await withCloud(target.server, async call => {
         const tool = (await call.listTools()).tools.find(tool => tool.name === name);
+        ensureTarget();
         if (!tool) throw new Error('Unknown Cloud tool.');
         if (tool.inputSchema?.properties?.brainId) {
           if (args.brainId !== undefined && args.brainId !== target.brainId) throw new Error('Tool brainId differs from the project binding. Rebind explicitly.');
@@ -126,10 +138,28 @@ Use the advertised schemas for parameters. If a hook supplies a reviewToken, inc
   return server;
 }
 
+// Legacy hosts share one launcher profile. Each modern host has its own
+// project-scope environment and may expose a different tool schema.
+export async function probeHostLaunchers(root, agents, probe = probeMcp) {
+  const profiles = new Map();
+  for (const agent of agents) {
+    const profile = MODERN_AGENTS.includes(agent) ? agent : 'legacy';
+    if (!profiles.has(profile)) profiles.set(profile, { agents: [], launch: launcher(root, agent) });
+    profiles.get(profile).agents.push(agent);
+  }
+  return Promise.all([...profiles.values()].map(async ({ agents: hostAgents, launch }) => {
+    try {
+      const result = await probe(root, {}, launch);
+      return { ...result, agents: hostAgents, connected: result.connected ?? result.recall === true };
+    }
+    catch (error) { return { agents: hostAgents, connected: false, error: error.message }; }
+  }));
+}
+
 // Probe the exact launcher written to host config, without a model or a write.
-export async function probeMcp(root, env = {}) {
+export async function probeMcp(root, env = {}, launch = launcher(root)) {
   const client = new Client({ name: 'mindmux-setup-check', version: VERSION });
-  const transport = new StdioClientTransport({ ...launcher(root), env: { ...process.env, ...launcher(root).env, ...env }, stderr: 'pipe' });
+  const transport = new StdioClientTransport({ command: launch.command, args: launch.args, cwd: root, env: { ...process.env, ...launch.env, ...env }, stderr: 'pipe' });
   transport.stderr?.on('data', () => {});
   try {
     await client.connect(transport, { timeout: 10000 });

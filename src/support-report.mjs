@@ -5,9 +5,10 @@ import { automation } from './automation.mjs';
 import { binding, homeDir, readJson } from './storage.mjs';
 import { credentialPath } from './cloud.mjs';
 import { inspectIntegrations } from './integrations.mjs';
+import { inspectMcp } from './host-config.mjs';
 import { alive } from './process-lock.mjs';
 
-const agents = new Set(['codex', 'claude-code', 'cursor', 'native-subagent']);
+const agents = new Set(['codex', 'claude-code', 'cursor', 'opencode', 'antigravity', 'native-subagent']);
 const events = new Set(['session-start', 'prompt', 'stop', 'interrupt', 'review', 'pre-tool']);
 const statuses = new Set(['emitted', 'retrieved', 'timeout', 'error', 'review-missed', 'review-delegated', 'review-deferred', 'review-unverified', 'review-registered', 'review-completed', 'review-failed', 'review-unavailable', 'review-expired', 'review-aborted', 'review-requested', 'recovery-exhausted']);
 export function inspectProcessLock(path) {
@@ -30,11 +31,12 @@ export function supportReport(root) {
     report.automaticMemoryPaused = automation(root).paused;
     if (target.kind === 'cloud') report.credentialsPresent = Boolean(readJson(credentialPath(target.server), {}).tokens);
     report.integrations = inspectIntegrations(root).filter(item => agents.has(item.agent)).map(item => ({ agent: item.agent, hooksConfigured: Boolean(item.hookCommandsPresent), launcherPresent: Boolean(item.executablePresent) }));
+    report.integrations.push(...inspectMcp(root).filter(item => item.mode).map(item => ({ agent: item.agent, mode: item.mode, configured: Boolean(item.configured && item.guidanceReady), launcherPresent: Boolean(item.executablePresent) })));
   } catch { report.configurationReadable = false; }
   report.receipts = [];
   const runtime = join(root, '.mindmux/cli');
   try {
-    for (const name of readdirSync(runtime).filter(name => /^last-(codex|claude-code|cursor)-(session-start|prompt|stop|interrupt|review|pre-tool)\.json$/.test(name))) {
+    for (const name of readdirSync(runtime).filter(name => /^last-(codex|claude-code|cursor|opencode)-(session-start|prompt|stop|interrupt|review|pre-tool)\.json$/.test(name))) {
       try {
         const item = readJson(join(runtime, name), {});
         if (!agents.has(item.agent) || !events.has(item.event) || !statuses.has(item.status)) continue;

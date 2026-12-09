@@ -6,7 +6,7 @@
 
 - Node.js 22 or later.
 - macOS or Linux. Generated hook commands use POSIX shell quoting; native Windows shells are not supported yet.
-- A supported agent installed locally. Unified setup supports Claude Code and Codex. Cursor integration is available separately through `connect`.
+- A supported agent installed locally. Unified setup supports Claude Code, Codex, OpenCode 2.x, and Antigravity CLI. Cursor integration is available separately through `connect`.
 
 ## Install from npm
 

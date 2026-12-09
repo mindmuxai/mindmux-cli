@@ -6,7 +6,7 @@ Run `mmx setup` inside the project you want to connect.
 
 Use the Up/Down arrow keys and Enter to select agents, Workspaces, Projects, and confirmations. Select **+ Create a new Project** to create a Project; only its name requires typing. Empty, overlong, and duplicate names are validated in place so you can correct them without restarting. Cancelling creation returns to the Project menu; Ctrl+C exits setup.
 
-The wizard also handles browser login. It installs project-level MCP configuration and native lifecycle hooks, then performs a real stdio MCP handshake and a read-only recall check.
+The wizard also handles browser login. It installs project-level MCP and agent integration configuration, then performs a real stdio MCP handshake and a read-only recall check.
 
 Setup prints progress for login, discovery, validation, installation, and the MCP check. Progress goes to stderr and is suppressed with `--json`. Setup finishes with a short confirmation and instructions to restart your agent. For scripts or troubleshooting, use `mmx setup --json` to return the full structured result, including diagnostics and the backup path.
 
@@ -32,6 +32,19 @@ mmx remove --agent codex
 `--yes` disables terminal questions. It does not bypass OAuth, agent trust prompts, or the `--confirm` requirement for Project creation. Non-interactive Cloud setup requires explicit agents and either an existing Cloud binding, a Brain ID, or Project creation options. `--no-open` prints the authorization URL instead of opening a browser.
 
 Claude Code uses the `mindmux` entry in `.mcp.json`, plus native hooks in `.claude/settings.local.json`. Codex uses `mindmux_cli` in `.codex/config.toml`, plus native hooks in `.codex/hooks.json`. Neither integration creates or adds instructions to `AGENTS.md` or `CLAUDE.md`. Existing MindMux blocks are removed while team instructions are preserved. Claude setup migrates recognized MindMux hooks from `.claude/settings.json` to `.claude/settings.local.json`, preserving unrelated settings and handlers. Local hook configuration is ignored by Git; already tracked files require a separate repository change. Each collaborator must run setup and approve host trust on their own machine. These MCP identifiers remain unchanged by the executable rename. Generated MCP configuration contains executable paths and `MINDMUX_HOME`, rather than copied OAuth tokens. Restart the agent after setup and approve the applicable trust prompts.
+
+## OpenCode and Antigravity CLI
+
+```bash
+mmx setup --local --agent opencode,antigravity --yes
+mmx doctor --online
+```
+
+Use an existing Cloud binding or pass `--brain-id` for Cloud setup. OpenCode uses a project plugin at `.opencode/plugins/mindmux/index.ts` to register the bound MCP and add current recall to model requests. Antigravity CLI uses `.agents/mcp_config.json` and `.agents/rules/mindmux.md`; the rule guides the agent to check Brain status and retrieve knowledge through MCP. It needs a tool call to retrieve project knowledge. Antigravity may ask for permission on the first call. Setup leaves the host’s permission settings in place.
+
+Setup was tested with OpenCode 2.4.6 and Antigravity CLI 1.5.27. Restart the client in the project after setup. Run setup separately for worktrees or nested repositories that need their own integration. The two clients register MindMux under project-specific MCP names so that an existing global MindMux connection can coexist. Setup ignores the generated files in Git. Review any already-tracked files before committing changes because the launchers contain machine-local paths.
+
+`mmx doctor --online` checks configuration and runs a read-only MCP probe for each distinct launcher profile. Actual OpenCode context delivery or a successful MCP call in either host is reported separately when observed. Use `mmx remove --agent opencode,antigravity` to remove the managed integration files and entries.
 
 ## Codex hook setup and upgrades
 

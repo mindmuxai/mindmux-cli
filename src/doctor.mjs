@@ -39,7 +39,15 @@ export async function diagnose(root, flags = {}, dependencies = {}) {
   else checks.push({ state: 'warning', message: 'No setup-managed agents found.', next: 'Run mmx setup to configure agents, or keep using your existing connect-only integration.' });
   for (const item of report.mcp) {
     check(item.configured && item.executablePresent, `${item.agent}: MCP configuration and launcher ${item.configured && item.executablePresent ? 'are present' : 'need attention'}.`, 'Run mmx doctor --fix to review a repair plan.');
-    if (!report.integrations.some(i => i.agent === item.agent)) checks.push({ state: 'error', message: `${item.agent}: managed hooks are missing.`, next: 'Run mmx doctor --fix to restore the integration.' });
+    if (item.mode) {
+      check(item.guidanceReady, `${item.agent}: ${item.mode} configuration ${item.guidanceReady ? 'is present' : 'needs attention'}.`, 'Run mmx doctor --fix to review a repair plan.');
+      if (item.configured && item.guidanceReady) {
+        const activity = report.receipts.find(receipt => receipt.agent === item.agent && ['success', 'emitted'].includes(receipt.status));
+        checks.push({ state: 'ok', message: activity
+          ? `${item.agent}: ${activity.event === 'tool-call' ? 'MCP tool call' : 'context delivery'} observed at ${activity.time}.`
+          : `${item.agent}: client activity has not been observed. Open the project in the client to verify loading.` });
+      }
+    } else if (!report.integrations.some(i => i.agent === item.agent)) checks.push({ state: 'error', message: `${item.agent}: managed hooks are missing.`, next: 'Run mmx doctor --fix to restore the integration.' });
   }
   for (const integration of report.integrations) {
     check(!integration?.hookConflicts?.length && integration?.guidanceReady && integration?.hookCommandsPresent && integration?.executablePresent,
@@ -52,7 +60,11 @@ export async function diagnose(root, flags = {}, dependencies = {}) {
     else check(report.codexHooks.supported && report.codexHooks.enabled, report.codexHooks.message, 'Install a compatible Codex with hooks enabled, then review the project and /hooks trust prompts.');
   }
   if (report.live) check(report.live.accessible, report.live.accessible ? 'Brain access check passed.' : `Brain access failed: ${report.live.error}`, 'Check your network, login and Brain permissions; rerun mmx doctor --online.');
-  if (report.mcpProbe) check(report.mcpProbe.connected, report.mcpProbe.connected ? 'MCP launch and recall check passed.' : `MCP check failed: ${report.mcpProbe.error}`, 'Run mmx doctor --fix to review the managed configuration.');
+  for (const probe of report.mcpProbes || (report.mcpProbe ? [report.mcpProbe] : [])) {
+    const prefix = probe.agents ? `${probe.agents.join(', ')}: ` : '';
+    const passed = probe.connected && probe.recall;
+    check(passed, prefix + (passed ? 'MCP launch and recall check passed.' : `MCP check failed: ${probe.error || 'recall verification failed'}`), 'Run mmx doctor --fix to review the managed configuration.');
+  }
   const review = report.receipts.find(item => item.agent === 'codex' && ['stop', 'review', 'interrupt'].includes(item.event));
   if (review && ['review-failed', 'recovery-exhausted', 'review-expired', 'review-unavailable', 'review-missed', 'review-deferred'].includes(review.status)) {
     checks.push({ state: 'warning', message: `Codex memory review: ${review.status}.${review.error ? ` ${review.error}` : ''}`,

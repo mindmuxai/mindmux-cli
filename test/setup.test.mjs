@@ -1,10 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, existsSync, rmSync, symlinkSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, existsSync, realpathSync, rmSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { execFile, spawn } from 'node:child_process';
+import { execFile, spawn, spawnSync } from 'node:child_process';
 import { promisify } from 'node:util';
 import { once } from 'node:events';
 import { parse } from 'smol-toml';
@@ -14,6 +14,8 @@ import { setup, switchBrain } from '../src/setup.mjs';
 import { binding, writeJson } from '../src/storage.mjs';
 import { credentialPath } from '../src/cloud.mjs';
 import { status, formatStatus } from '../src/status.mjs';
+import { runBrainTool } from '../src/mcp-server.mjs';
+import { targetKey } from '../src/target-key.mjs';
 
 const bin = fileURLToPath(new URL('../bin/mmx.mjs', import.meta.url));
 function fixture(t) {
@@ -462,4 +464,126 @@ test('malformed Codex hooks fail before setup changes instructions or binding', 
     assert.equal(readFileSync(join(f.root, 'AGENTS.md'), 'utf8'), 'Keep these instructions.\n');
     assert.equal(existsSync(join(f.root, '.mindmux/preferences.json')), false);
   }
+});
+
+test('OpenCode and Antigravity setup, refresh, repair and uninstall preserve other configuration', async t => {
+  const f = fixture(t);
+  const plugin = join(f.root, '.opencode/plugins/mindmux/index.ts');
+  const config = join(f.root, '.agents/mcp_config.json');
+  const rule = join(f.root, '.agents/rules/mindmux.md');
+  mkdirSync(join(f.root, '.agents'));
+  const foreign = { mcpServers: { mindmux: { command: 'old-connection' }, custom: { command: 'keep me', env: { MINDMUX_PROJECT_HOST: 'antigravity' } } } };
+  writeFileSync(config, JSON.stringify(foreign));
+  writeFileSync(join(f.root, 'opencode.jsonc'), '{// keep this comment\n"mcp":{"servers":{}}}\n');
+  const args = ['setup', '--local', '--agent', 'opencode,antigravity', '--yes'];
+  const installed = await cli(f, args);
+  assert.equal(installed.mcp.recall, true);
+  assert.deepEqual(installed.mcpProbes.map(probe => probe.agents), [['opencode'], ['antigravity']]);
+  const generated = readFileSync(plugin, 'utf8');
+  assert.match(generated, /ctx\.mcp\.transform/);
+  const name = JSON.parse(readFileSync(join(f.root, '.mindmux/cli/setup.json'))).agents.antigravity.name;
+  assert.match(readFileSync(rule, 'utf8'), /trigger: always_on/);
+  assert.ok(readFileSync(rule, 'utf8').includes(`mcp_${name}_mindmux_brain`));
+  assert.match(readFileSync(join(f.root, '.gitignore'), 'utf8'), /^\/.agents\/rules\/mindmux\.md$/m);
+  assert.equal(JSON.parse(readFileSync(config)).mcpServers[name].tools.mindmux_brain.eager, true);
+  assert.deepEqual((await cli(f, args)).agents, ['opencode', 'antigravity']);
+  assert.equal((await cli(f, ['update', '--refresh-integrations', '--json'])).refreshed, true);
+  assert.equal(readFileSync(plugin, 'utf8'), generated);
+  const report = await cli(f, ['doctor', '--online']);
+  assert.equal(report.healthy, true);
+  assert.equal(report.mcpProbe.recall, true);
+  assert.deepEqual(report.mcpProbes.map(probe => probe.agents), [['opencode'], ['antigravity']]);
+  assert.ok(report.mcp.every(item => item.configured && item.guidanceReady));
+  rmSync(plugin);
+  rmSync(rule);
+  assert.equal((await cli(f, ['doctor', '--fix', '--yes'])).healthy, true);
+  assert.equal(readFileSync(plugin, 'utf8'), generated);
+  assert.ok(existsSync(rule));
+  writeFileSync(plugin, generated + '\n// user edit\n');
+  assert.match(await cli(f, ['remove'], true), /outside|changed/);
+  assert.match(readFileSync(plugin, 'utf8'), /user edit/);
+  assert.ok(JSON.parse(readFileSync(config)).mcpServers[name]);
+  writeFileSync(plugin, generated);
+  const cleanup = await cli(f, ['uninstall', '--keep-cli', '--yes', '--json']);
+  assert.ok(cleanup.projects.some(item => item.removed?.includes('antigravity') && item.removed?.includes('opencode')));
+  assert.equal(existsSync(plugin), false);
+  assert.equal(existsSync(rule), false);
+  assert.deepEqual(JSON.parse(readFileSync(config)), foreign);
+  assert.match(readFileSync(join(f.root, 'opencode.jsonc'), 'utf8'), /keep this comment/);
+  assert.ok(existsSync(join(f.root, 'brain/index.md')));
+});
+
+
+test('modern agent runtime stays in scope and respects pause in a nested checkout', async t => {
+  const f = fixture(t);
+  await cli(f, ['setup', '--local', '--agent', 'opencode,antigravity', '--yes']);
+  const git = (cwd, args) => {
+    const result = spawnSync('git', args, { cwd, encoding: 'utf8' });
+    assert.equal(result.status, 0, result.stderr);
+  };
+  git(f.root, ['init', '--quiet']);
+  git(f.root, ['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', '-c', 'core.hooksPath=/dev/null', 'commit', '--quiet', '--allow-empty', '-m', 'initial']);
+  const nested = join(f.root, 'nested'), child = join(f.root, 'src'), worktree = join(f.root, 'worktree');
+  mkdirSync(nested);
+  mkdirSync(child);
+  git(nested, ['init', '--quiet']);
+  git(f.root, ['worktree', 'add', '--quiet', '--detach', worktree]);
+  const name = JSON.parse(readFileSync(join(f.root, '.mindmux/cli/setup.json'))).agents.antigravity.name;
+  const entry = JSON.parse(readFileSync(join(f.root, '.agents/mcp_config.json'))).mcpServers[name];
+  const hook = (cwd, operation, recallKey) => {
+    const result = spawnSync(entry.command, ['--project', f.root, 'hook', '--agent', 'opencode', operation], {
+      cwd, env: { ...process.env, ...entry.env }, encoding: 'utf8',
+      input: JSON.stringify({ cwd, prompt: 'What is the project color?', session_id: 'test-scope', recallKey }),
+    });
+    assert.equal(result.status, 0, result.stderr);
+    return JSON.parse(result.stdout);
+  };
+  assert.equal(hook(child, 'scope').matches, true);
+  for (const other of [nested, worktree]) {
+    assert.equal(hook(other, 'scope').matches, false);
+    assert.deepEqual(hook(other, 'prompt'), {});
+    const result = spawnSync(entry.command, entry.args, { cwd: other, env: { ...process.env, ...entry.env }, encoding: 'utf8' });
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /belongs to another project/);
+  }
+  const client = new Client({ name: 'antigravity-scope-test', version: '1' });
+  const transport = new StdioClientTransport({ command: entry.command, args: entry.args,
+    cwd: child, env: { ...process.env, ...entry.env }, stderr: 'pipe' });
+  transport.stderr?.on('data', () => {});
+  await client.connect(transport);
+  t.after(() => client.close());
+  const { tools } = await client.listTools();
+  assert.deepEqual(tools.map(item => item.name), ['mindmux_brain']);
+  assert.equal(tools[0].inputSchema.oneOf, undefined);
+  const created = await tool(client, { operation: 'create', id: 'color', title: 'Project color', category: 'decision', body: 'The chosen color is vivid violet.', toolSummary: 'Save the confirmed color' });
+  assert.equal(created.id, 'color');
+  const initial = hook(child, 'prompt');
+  assert.match(initial.context, /vivid violet/);
+  assert.ok(initial.recallKey);
+  assert.deepEqual(hook(child, 'prompt', initial.recallKey), { recallKey: initial.recallKey });
+  await cli(f, ['pause', '--json']);
+  assert.deepEqual(hook(child, 'prompt'), {});
+  assert.equal((await tool(client, { operation: 'status', toolSummary: 'Check automation' })).automation.paused, true);
+  assert.match((await tool(client, { operation: 'read', id: 'color' })).compiledTruth, /vivid violet/);
+  await cli(f, ['resume', '--json']);
+  const resumed = hook(child, 'prompt', initial.recallKey);
+  assert.match(resumed.context, /vivid violet/);
+  assert.notEqual(resumed.recallKey, initial.recallKey);
+});
+
+test('an MCP call pinned to an earlier binding cannot write into the current Brain', async t => {
+  const f = fixture(t);
+  await cli(f, ['setup', '--local', '--agent', 'opencode', '--yes']);
+  const previous = targetKey(realpathSync(f.root));
+  assert.equal((await runBrainTool(f.root, { operation: 'status' }, previous)).kind, 'local');
+  const preferences = join(f.root, '.mindmux/preferences.json');
+  const data = JSON.parse(readFileSync(preferences));
+  data.brainRoot = 'other-brain';
+  await (await import('node:fs/promises')).cp(join(f.root, 'brain'), join(f.root, 'other-brain'), { recursive: true });
+  writeFileSync(preferences, JSON.stringify(data));
+  const args = { operation: 'create', id: 'wrong-brain', title: 'Test decision', category: 'decision', body: 'A fixture should never be written.' };
+  await assert.rejects(runBrainTool(f.root, args, previous), { code: 'BINDING_CHANGED' });
+  await assert.rejects(runBrainTool(f.root, { operation: 'status' }, previous), { code: 'BINDING_CHANGED' });
+  assert.equal(existsSync(join(f.root, 'brain/pages/wrong-brain.md')), false);
+  assert.equal(existsSync(join(f.root, 'other-brain/pages/wrong-brain.md')), false);
 });
