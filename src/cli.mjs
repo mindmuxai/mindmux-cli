@@ -5,7 +5,7 @@ import { VERSION } from './version.mjs';
 import { parseArgs } from 'node:util';
 import { resolve, join, basename } from 'node:path';
 import { existsSync, rmSync, realpathSync } from 'node:fs';
-import { binding, projectRoot, preferences, mergePreferences, ignoreRuntime, readJson, writeJson, homeDir, serverUrl, DEFAULT_SERVER } from './storage.mjs';
+import { binding, projectRoot, preferences, mergePreferences, ignoreRuntime, readJson, writeJson, homeDir } from './storage.mjs';
 import { localCommand, withBrain, prepareRootBody } from './brain.mjs';
 import { withCloud, withAuthLock, login, credentialPath } from './cloud.mjs';
 import { connectProject } from './integrations.mjs';
@@ -13,7 +13,7 @@ import { runHook } from './hooks.mjs';
 import { hookProjectMatches } from './hook-scope.mjs';
 import { MODERN_AGENTS } from './modern-hosts.mjs';
 import { recall } from './recall.mjs';
-import { assertBrainTarget } from './target-key.mjs';
+import { selectBrain, cloudEndpoint } from './brain-target.mjs';
 import { contentHash } from './write-recovery.mjs';
 import { reviewedWrite, finishReview, recoverReviewedWrite } from './review.mjs';
 
@@ -49,7 +49,9 @@ Setup:
   mmx doctor --support                     print a local, redacted support report
   mmx doctor --fix [--yes]                  review and apply managed configuration repair
 
-Brain (JSON output, automatically uses the selected local/cloud Brain):
+Brain (JSON output; uses the project default unless --brain-id ID is supplied):
+  Add --brain-id ID to any Brain operation for explicit Cloud access, without rebinding.
+  Optional --server URL requires --brain-id. Cloud permissions apply; errors never fall back.
   mmx brain status | list | roots
   mmx brain read ID | read-root SLUG
   mmx brain index | reindex
@@ -243,7 +245,7 @@ For optional local data/login deletion and manual recovery, see docs/uninstall.m
     if (flags.json) output({ ...state, note }); else console.log(note);
     return;
   }
-  const selectedServer = () => serverUrl(flags.server || preferences(root).mindmuxCli?.server || readJson(join(homeDir(), 'config.json'), {}).server || DEFAULT_SERVER);
+  const selectedServer = () => cloudEndpoint(root, flags.server);
   if (command === 'clean') {
     const { clean } = await import('./clean.mjs');
     const result = await clean(root, flags);
@@ -275,7 +277,7 @@ For optional local data/login deletion and manual recovery, see docs/uninstall.m
       throw new Error('MindMux MCP launcher belongs to another project. Run mmx setup from this project to bind its own Brain.');
     }
     const { serveMcp } = await import('./mcp-server.mjs');
-    await serveMcp(root); return;
+    await serveMcp(root, { pinned: Boolean(flags.project), server: flags.server }); return;
   }
   if (command === 'hook') {
     let input;
@@ -378,9 +380,11 @@ For optional local data/login deletion and manual recovery, see docs/uninstall.m
     }
     ignoreRuntime(root); output(binding(root)); return;
   }
-  const mcpBinding = command === 'brain' && process.env.MINDMUX_MCP_BINDING_KEY
-    ? { target: binding(root), bindingKey: process.env.MINDMUX_MCP_BINDING_KEY } : undefined;
-  if (mcpBinding) assertBrainTarget(root, mcpBinding);
+  const selection = command === 'brain' ? selectBrain(root, { brainId: flags['brain-id'], server: flags.server }) : undefined;
+  if (command === 'brain' && process.env.MINDMUX_MCP_BINDING_KEY && selection.bindingKey !== process.env.MINDMUX_MCP_BINDING_KEY) {
+    throw new CliError('BINDING_CHANGED', 'Brain selection changed after this MCP request started. Open a new connection.');
+  }
+  const mcpBinding = selection;
   if (command === 'brain' && action === 'status') {
     validateBrainArguments(action, rest, flags);
     output({ ...(mcpBinding?.target || binding(root)), automation: automation(root) }); return;

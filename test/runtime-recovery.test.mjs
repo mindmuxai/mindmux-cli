@@ -35,7 +35,10 @@ async function waitFor(path, child) {
 test('candidate with broken actual MCP startup cannot activate or damage an existing project', async t => {
   const f = fixture(t), a = join(f.dir, 'a'), b = join(f.dir, 'b'); await setup(f, a); await setup(f, b);
   const before = realpathSync(join(f.home, 'runtime/current')), source = candidate(f), file = join(source, 'src/mcp-server.mjs');
-  writeFileSync(file, readFileSync(file, 'utf8').replace('export async function serveMcp(root) {', "export async function serveMcp(root) { throw new Error('Injected MCP startup failure');"));
+  const original = readFileSync(file, 'utf8');
+  const broken = original.replace(/(export async function serveMcp\([^)]*\) \{)/, "$1 throw new Error('Injected MCP startup failure');");
+  assert.notEqual(broken, original, 'Fault injection must modify the actual MCP entry point.');
+  writeFileSync(file, broken);
   await assert.rejects(cli(f, a, ['setup', '--local', '--agent', 'claude-code', '--yes', '--json'], join(source, 'bin/mmx.mjs')));
   assert.equal(realpathSync(join(f.home, 'runtime/current')), before);
   for (const root of [a, b]) {

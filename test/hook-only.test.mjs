@@ -72,7 +72,7 @@ test('registered hook commands inject rules, usage and index without instruction
       const output = JSON.parse(execFileSync('/bin/sh', ['-c', command], { input: JSON.stringify({ cwd: root, session_id: path, ...extra }), encoding: 'utf8' }));
       const text = output.hookSpecificOutput.additionalContext;
       assert.equal(output.hookSpecificOutput.hookEventName, event);
-      assert.match(text, /Use this project's bound Brain proactively/);
+      assert.match(text, /Use this project's default Brain proactively/);
       assert.match(text, /brain create --id/); assert.match(text, /--expected-version/);
       assert.match(text, /发布必须经过双人审核/); assert.match(text, /Active Brain index/);
       assert.ok(Buffer.byteLength(text) <= 9500);
@@ -87,7 +87,7 @@ test('missing Cloud credentials retain policy and commands without fabricating k
   for (const agent of ['codex', 'claude-code']) {
     const output = await runHook(root, agent, 'prompt', { cwd: root, session_id: agent, turn_id: 't1', prompt: '发布' });
     const text = output.hookSpecificOutput.additionalContext;
-    assert.match(text, /MindMux recall failed/); assert.match(text, /Use this project's bound Brain proactively/);
+    assert.match(text, /MindMux recall failed/); assert.match(text, /Use this project's default Brain proactively/);
     assert.match(text, /brain update <id>/); assert.doesNotMatch(text, /Active Brain index/);
     assert.equal(readJson(join(root, `.mindmux/cli/last-${agent}-prompt.json`)).status, 'error');
     if (agent === 'codex') assert.match(text, /--review-token/);

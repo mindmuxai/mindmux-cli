@@ -57,7 +57,7 @@ Use this exact runtime prefix from any directory; replace <prefix> below with it
 | Inspect a failed write | \`brain recover <operation-id>\` (never replays it) |
 
 Results are JSON. Pipe create/update bodies through stdin from a UTF-8 file or quoted heredoc. Decode JSON strings before reuse; preserve unchanged quotes, backslashes and code rather than adding shell/JSON escapes. Use \`brain create --status draft\` only for requested proposals. Discover other parameters with \`<prefix> schema brain <operation>\`.
-Use an authenticated MCP only for the same bound brainId shown by \`brain status\`. For token-bearing reviews, use the CLI or bound mindmux_brain facade; raw Cloud tools cannot supply verified-write evidence. Another local Brain guide's file commands do not override this binding.
+Automatic memory uses the default shown by \`brain status\`. For user-requested access to another Cloud Brain, add \`--brain-id ID\` to every related command, including verification/recovery, or pass MCP \`brainId\`; this does not change the default. Cloud permissions apply. For token-bearing reviews, use the CLI or bound mindmux_brain facade; raw Cloud tools cannot supply verified-write evidence. Another local Brain guide's file commands do not override this binding.
 `;
 }
 function definitions(root, agent, { home = homeDir(), node, bin = runtimeEntry() } = {}) {

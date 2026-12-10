@@ -9,6 +9,7 @@ import { mkdirSync, readdirSync, existsSync } from 'node:fs';
 import { acquireProcessLock } from './process-lock.mjs';
 import { join } from 'node:path';
 import { binding, readJson, writeJson } from './storage.mjs';
+import { targetSelection, sameResource, targetIdentity } from './brain-target.mjs';
 import { withBrain } from './brain.mjs';
 
 const hash = text => createHash('sha256').update(text).digest('hex');
@@ -156,15 +157,15 @@ export async function reviewedWrite(root, token, brain, resource, run, intent) {
   const session = tokenSession(root, token);
   return locked(root, session, async (state, save) => {
     active(root, state, token);
-    if (JSON.stringify(brain.target) !== JSON.stringify(binding(root))) throw new Error('Brain binding changed before the operation.');
+    assertBrainTarget(root, brain);
     let written = false;
     try {
       const { result, proof: verified, operationId } = await verifiedWrite(root, token, brain, resource, run, intent); written = true;
       active(root, state, token);
-      state.writes = [...state.writes.filter(item => item.kind !== resource.kind || item.id !== resource.id), { ...verified, operationId }];
+      state.writes = [...state.writes.filter(item => !sameResource(root, item, { ...resource, ...targetSelection(brain) })), { ...verified, operationId }];
       delete state.receipt;
       delete state.deferred;
-      state.failures = (state.failures || []).filter(item => item.kind !== resource.kind || item.id !== resource.id);
+      state.failures = (state.failures || []).filter(item => !sameResource(root, item, { ...resource, ...targetSelection(brain) }));
       if (state.failures.length) state.error = state.failures[0].error;
       else delete state.error;
       save(state);
@@ -172,7 +173,7 @@ export async function reviewedWrite(root, token, brain, resource, run, intent) {
     } catch (error) {
       delete state.receipt;
       state.error = `${written ? 'Write completed but verification failed' : 'Write failed'}: ${error.message}`;
-      state.failures = [...(state.failures || []).filter(item => item.kind !== resource.kind || item.id !== resource.id), { ...resource, operationId: error.operationId, error: state.error }];
+      state.failures = [...(state.failures || []).filter(item => !sameResource(root, item, { ...resource, ...targetSelection(brain) })), { ...resource, ...targetSelection(brain), operationId: error.operationId, error: state.error }];
       save(state); diagnostic(root, state, 'review-failed', state.error);
       if (error.operationId) throw error;
       throw new CliError(error instanceof CliError ? error.code : 'WRITE_FAILED', state.error, { next: error.next, outcome: written ? 'unknown' : error.outcome || 'unknown', cause: error });
@@ -187,7 +188,8 @@ export async function finishReview(root, { token, outcome, reason, id }, expecte
   const session = tokenSession(root, token);
   return locked(root, session, async (state, save) => {
     if (expectedBinding) assertBrainTarget(root, expectedBinding);
-    const receipt = { outcome, reason: reason.trim(), ...(id ? { id } : {}) };
+    const receipt = { outcome, reason: reason.trim(), ...(id ? { id } : {}),
+      ...(['already-covered', 'delegated'].includes(outcome) ? { target: targetIdentity(expectedBinding?.target || binding(root)) } : {}) };
     // Permit an exact retry after completion, but never rewrite an old receipt.
     if (automationMatches(root, state.automationRevision || 'initial') && state.token === token && state.targetKey === targetKey(root) && state.expiresAt > Date.now() && ['completed', 'delegated'].includes(state.status)
       && JSON.stringify(state.receipt) === JSON.stringify(receipt)) return outcome === 'delegated' ? delegationResult(root, state.delegation) : { reviewed: true, outcome };
@@ -196,7 +198,10 @@ export async function finishReview(root, { token, outcome, reason, id }, expecte
       if (outcome === 'delegated') {
         if (state.kind === 'delegation') throw new CliError('INVALID_ARGUMENT', 'A delegated memory task must not delegate again.');
         if (state.error || state.writes.length) throw new CliError('INVALID_ARGUMENT', 'Finish or recover existing writes before handing off another maintenance task.');
-        if (!state.delegation) state.delegation = issueDelegation(root, reason);
+        if (state.delegation && JSON.stringify(state.delegation.target || targetIdentity(binding(root))) !== JSON.stringify(receipt.target)) {
+          throw new CliError('INVALID_ARGUMENT', 'A pending delegated maintenance task already targets another Brain. Keep its original target or complete it before another handoff.');
+        }
+        if (!state.delegation) state.delegation = issueDelegation(root, reason, expectedBinding);
         state.receipt = receipt; save(state);
         diagnostic(root, state, 'review-delegated');
         return delegationResult(root, state.delegation);
@@ -212,12 +217,13 @@ export async function finishReview(root, { token, outcome, reason, id }, expecte
       if (outcome !== 'saved' && state.writes.length) throw new Error('This turn has verified writes; use outcome saved.');
       if (outcome === 'already-covered' && !id) throw new Error('already-covered requires --id for the existing Page.');
       if (outcome === 'saved' || outcome === 'already-covered') {
-        await withBrain(root, async brain => {
-          for (const proof of outcome === 'saved' ? state.writes : [{ kind: 'page', id }]) {
+        const defaultSelection = { target: binding(root), bindingKey: targetKey(root) };
+        for (const proof of outcome === 'saved' ? state.writes : [{ kind: 'page', id, ...targetSelection(expectedBinding || {}) }]) {
+          await withBrain(root, async brain => {
             const current = await readResource(brain, proof);
             if (proof.version !== undefined && String(proof.version) !== String(current.version)) throw new Error('Brain changed after write verification; inspect and save the current version before registering saved.');
-          }
-        });
+          }, proof.target ? targetSelection(proof) : defaultSelection);
+        }
       }
       active(root, state, token); state.receipt = receipt; delete state.deferred;
       if (state.kind === 'delegation') state.status = 'completed';
@@ -240,7 +246,7 @@ export async function recoverReviewedWrite(root, token, brain, id) {
     if (record.reviewTokenHash !== contentHash(token)) throw new CliError('REVIEW_MISMATCH', 'This operation was not issued with this review token.');
     if (recovery.state === 'verified') {
       active(root, state, token);
-      state.writes = [...state.writes.filter(item => item.kind !== recovery.proof.kind || item.id !== recovery.proof.id), { ...recovery.proof, operationId: id }];
+      state.writes = [...state.writes.filter(item => !sameResource(root, item, recovery.proof)), { ...recovery.proof, operationId: id }];
       // Recovering an old success cannot resolve a different, newer unknown write.
       // Legacy failures without an operation ID also remain unresolved.
       state.failures = (state.failures || []).filter(item => item.operationId !== id);
@@ -257,22 +263,24 @@ export async function recoverReviewedWrite(root, token, brain, id) {
 function issueDelegation(root, reason, expectedBinding) {
   guardPath(root, directory(root));
   const policy = automation(root);
-  if (policy.paused || binding(root).kind === 'unbound') throw new CliError('DELEGATION_UNAVAILABLE', 'Select a Brain and enable automatic memory before registering delegated maintenance.');
+  if (policy.paused || (!expectedBinding?.explicit && binding(root).kind === 'unbound')) throw new CliError('DELEGATION_UNAVAILABLE', 'Select a Brain and enable automatic memory before registering delegated maintenance.');
   const token = randomBytes(32).toString('hex'), session = hash('delegation:' + token);
   if (expectedBinding) assertBrainTarget(root, expectedBinding);
-  const state = { kind: 'delegation', token, session, targetKey: expectedBinding?.bindingKey || targetKey(root), automationRevision: policy.revision,
+  const state = { kind: 'delegation', token, session, targetKey: targetKey(root), automationRevision: policy.revision,
+    selection: expectedBinding ? targetSelection(expectedBinding) : { target: binding(root), bindingKey: targetKey(root), explicit: false },
     status: 'active', createdAt: new Date().toISOString(), expiresAt: Date.now() + 15 * 60 * 1000, writes: [], reason: reason.trim() };
   writeJson(statePath(root, session), state);
   writeJson(join(directory(root), 'tokens', `${token}.json`), { session });
-  return { session, token };
+  return { session, token, target: targetIdentity(state.selection.target) };
 }
 function delegationResult(root, delegation) {
   if (!/^[a-f0-9]{64}$/.test(delegation?.session || '')) throw new CliError('DELEGATION_UNAVAILABLE', 'Invalid delegation receipt.');
   const state = readJson(statePath(root, delegation.session), {});
   const usable = open(state) && state.targetKey === targetKey(root) && automationMatches(root, state.automationRevision) && !cancelled(root, state.token);
   return { reviewed: false, outcome: 'delegated', saved: false, maintenanceStatus: state.status === 'completed' ? 'completed' : usable ? 'pending' : 'unavailable',
+    ...(state.selection?.explicit ? { brainId: state.selection.target.brainId, server: state.selection.target.server } : {}),
     ...(usable ? { reviewToken: state.token, expiresAt: new Date(state.expiresAt).toISOString() } : {}),
-    next: 'No subagent was started. If you choose native delegation, pass the returned token, exact project binding, confirmed conclusions and sources to that worker. It uses this token on mutations and registers its own truthful review outcome. Pending work is not saved knowledge. Do not launch another CLI model process or recursively delegate.' };
+    next: 'No subagent was started. If you choose native delegation, pass the returned token, exact project/default binding, any returned brainId/server, confirmed conclusions and sources to that worker. It uses this token on mutations and registers its own truthful review outcome. Pending work is not saved knowledge. Do not launch another CLI model process or recursively delegate.' };
 }
 export function pendingDelegations(root) {
   const dir = directory(root);

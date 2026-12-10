@@ -58,12 +58,12 @@ mmx brain bind --local
 ```bash
 mmx mcp tools
 mmx mcp call TOOL --args '{"key":"value"}'
-mmx mcp serve
+mmx --project PATH mcp serve
 ```
 
 `mcp call` exposes the full Cloud MCP tool surface, including destructive tools. Supply all arguments, including the correct Brain ID: this low-level command does not inject the project binding. Use `brain` commands for ordinary operations against the selected Brain.
 
-`mcp serve` is a stdio service launched by the host, with no network listener. It shares CLI credentials and conditional credential commits; normal Cloud requests and refresh HTTP requests do not hold an authentication lock. In Cloud mode it proxies the account's tools and results. Tools that accept `brainId` are pinned to the project binding and reject a different ID. Account-level tools such as Workspace discovery and Project creation retain their original arguments and server-side permissions; project binding is not an account permission sandbox.
+`mcp serve` is a stdio service launched by the host, with no network listener. It shares CLI credentials and conditional credential commits; normal Cloud requests and refresh HTTP requests do not hold an authentication lock. In Cloud mode it proxies the account's tools and results. Tools that accept `brainId` use the confirmed project default when omitted and pass explicit IDs to Cloud without rebinding. Authorization remains server-side. A global connection without `--project` requires a unique client workspace for default access; it never infers the default from process startup cwd. See [Cloud routing and migration](cloud.md#defaults-and-explicit-access). Account-level tools such as Workspace discovery and Project creation retain their original arguments and server-side permissions; project binding is not an account permission sandbox.
 
 The additional `mindmux_brain` tool supports local and Cloud status, index, reindex, list, search, recall, read, create, update, append, archive, roots, read-root, update-root, and review operations. Bodies pass through stdin without shell interpolation. Cloud `isError`, content, and structured content are preserved. Restart the MCP service after changing a binding.
 
@@ -79,6 +79,6 @@ When a mutation fails, structured errors expose `operationId`, `recovery` and `n
 mmx brain recover OPERATION_ID
 ```
 
-Recovery only reads Brain data and updates the local receipt; it never replays a mutation. An acknowledged write can become `verified` after its read-back service recovers. A lost write response may produce `content-matches`; matching desired content is not proof that this request committed, so it remains an unknown outcome. Append recovery cannot infer success from similar Timeline text. `conflict`, `unknown` and `not-started` require reconciling current content before another write. Changed bindings are rejected.
+Recovery only reads Brain data and updates the local receipt; it never replays a mutation. An acknowledged write can become `verified` after its read-back service recovers. A lost write response may produce `content-matches`; matching desired content is not proof that this request committed, so it remains an unknown outcome. Append recovery cannot infer success from similar Timeline text. `conflict`, `unknown` and `not-started` require reconciling current content before another write. Changed default bindings are rejected for default operations. Explicit operations must recover with the original `--brain-id`, endpoint and metadata project shown in the error command.
 
 During a still-active original review, adding `--review-token ORIGINAL_TOKEN` can register a recovered acknowledged proof and clear only that operation's failure. Recovering an older success never clears a newer unknown write on the same Page. A different or closed token cannot claim the operation. The MCP facade supports `operation: "recover"`, `operationId`, and optional `reviewToken`. Neither recovery nor mutation handling automatically repeats a failed write; server-side idempotency is not assumed.
