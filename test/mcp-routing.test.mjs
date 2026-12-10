@@ -297,8 +297,8 @@ test('copyable recovery command preserves literal shell characters in project an
   const command = failed.next.match(/^Run (.+) in the same project/)[1];
   const bindir = join(f.dir, 'bin'); mkdirSync(bindir); symlinkSync(bin, join(bindir, 'mmx'));
   const recovered = await new Promise((resolve, reject) => {
-    execFile('/bin/zsh', ['-f', '-c', command], { cwd: f.unbound, env: { ...f.env, MINDMUX_HOME: 'intentionally-wrong', PATH: `${bindir}:${f.env.PATH}` } }, (error, stdout, stderr) => {
-      if (error) reject(new Error(stderr || stdout)); else resolve(JSON.parse(stdout));
+    execFile('/bin/sh', ['-f', '-c', command], { cwd: f.unbound, env: { ...f.env, MINDMUX_HOME: 'intentionally-wrong', PATH: `${bindir}:${f.env.PATH}` } }, (error, stdout, stderr) => {
+      if (error) reject(new Error(stderr || stdout || error.message, { cause: error })); else resolve(JSON.parse(stdout));
     });
   });
   assert.equal(recovered.state, 'verified');
