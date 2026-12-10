@@ -22,6 +22,8 @@ export function jsonRequested(argv) {
 const string = description => ({ type: 'string', minLength: 1, ...(description ? { description } : {}) });
 const enumeration = values => ({ type: 'string', enum: values });
 export const BRAIN_FIELDS = {
+  brainId: string('Explicit Cloud Brain for this operation; omit to use the project default. Does not rebind the project.'),
+  server: string('Cloud endpoint for an explicit brainId; omit to use the configured endpoint.'),
   id: { ...string(), pattern: '^[a-z0-9][a-z0-9-]*$' }, title: string(),
   category: enumeration(PAGE_CATEGORIES),
   status: enumeration(['active', 'draft', 'archived']), source: string(),
@@ -35,7 +37,7 @@ export const BRAIN_FIELDS = {
 };
 const read = (description, fields = [], required = [], positional) => ({ description, fields, required, positional, effect: 'read' });
 const write = (description, fields, required, positional, stdin = false) => ({ description, fields, required, positional, stdin, effect: 'brain-write' });
-export const BRAIN_OPERATIONS = {
+const brainOperations = {
   recover: { ...read('Inspect a previous write without replaying it. An optional original reviewToken can register an acknowledged, recovered write.', ['operationId', 'reviewToken'], ['operationId'], 'operationId'), effect: 'read-and-local-receipt-write' },
   status: read('Return the selected project binding without contacting Cloud.'),
   index: read('Read the current index, summaries and root navigation.'),
@@ -58,11 +60,12 @@ export const BRAIN_OPERATIONS = {
   review: { ...read('Register local Codex review metadata, not a Brain Page.', ['reviewToken', 'outcome', 'reason', 'id'], ['outcome', 'reason']), effect: 'local-write',
     conditions: [{ if: { properties: { outcome: { const: 'already-covered' } }, required: ['outcome'] }, then: { required: ['id'] } }, { if: { properties: { outcome: { const: 'delegated' } }, required: ['outcome'] }, else: { required: ['reviewToken'] } }] },
 };
-export const flagName = key => ({ expectedVersion: 'expected-version', changeKind: 'change-kind', reviewToken: 'review-token' })[key] || key;
+export const BRAIN_OPERATIONS = Object.fromEntries(Object.entries(brainOperations).map(([name, spec]) => [name, { ...spec, fields: [...spec.fields, 'brainId', 'server'] }]));
+export const flagName = key => ({ brainId: 'brain-id', expectedVersion: 'expected-version', changeKind: 'change-kind', reviewToken: 'review-token' })[key] || key;
 export function brainInputSchema(operation) {
   const spec = Object.hasOwn(BRAIN_OPERATIONS, operation) ? BRAIN_OPERATIONS[operation] : null;
   if (!spec) throw usageError('Unknown Brain operation.');
-  return { type: 'object', properties: Object.fromEntries(spec.fields.map(key => [key, key === 'body' && spec.bodyDescription ? { ...BRAIN_FIELDS[key], description: spec.bodyDescription } : BRAIN_FIELDS[key]])), required: spec.required, additionalProperties: false,
+  return { type: 'object', properties: Object.fromEntries(spec.fields.map(key => [key, key === 'body' && spec.bodyDescription ? { ...BRAIN_FIELDS[key], description: spec.bodyDescription } : BRAIN_FIELDS[key]])), required: spec.required, additionalProperties: false, dependentRequired: { server: ['brainId'] },
     ...(spec.conditions ? { allOf: spec.conditions } : {}) };
 }
 export function validateBrainArguments(operation, rest, flags) {
@@ -82,6 +85,8 @@ export function validateBrainArguments(operation, rest, flags) {
     if (['title', 'source', 'summary', 'reason'].includes(key) && /[\r\n\0]/.test(value)) throw usageError(`${key} must be a single line without NUL characters.`);
     values[key] = value;
   }
+  if (values.server !== undefined && values.brainId === undefined) throw usageError('--server requires --brain-id for Brain operations.');
+  if (values.brainId !== undefined && /[\s\0]/.test(values.brainId)) throw usageError('brainId must be a non-empty ID without whitespace.');
   if (operation === 'update') {
     if (values.changeKind === 'correction' && (values.summary !== undefined || values.source !== undefined)) throw usageError('A correction must omit --summary and --source.');
     if (values.changeKind !== 'correction' && !values.summary) throw usageError('--summary is required for substantive updates.');
@@ -133,7 +138,7 @@ const otherCommands = {
   'project create': { description: 'Create a shared Project using --workspace-id --name --confirm.', flags: ['server', 'workspace-id', 'name', 'description', 'confirm'], effect: 'cloud-write' },
   'mcp tools': { description: 'Discover upstream Cloud tools and their schemas.', flags: ['server'], effect: 'read' },
   'mcp call': { description: 'Invoke TOOL with --args JSON using explicit arguments; no implicit Brain binding.', flags: ['server', 'args'], effect: 'tool-dependent', positional: 'TOOL' },
-  'mcp serve': { description: 'Serve the project-bound MCP over stdio; stdout is MCP protocol only.', flags: [], effect: 'tool-dependent', outputSchema: undefined },
+  'mcp serve': { description: 'Serve MCP over stdio. --project pins the default; otherwise a unique client workspace root is required for default operations. Explicit brainId overrides the default.', flags: ['server'], effect: 'tool-dependent', outputSchema: undefined },
 };
 function commandSchema(command) {
   const operation = command.startsWith('brain ') ? command.slice(6) : null;

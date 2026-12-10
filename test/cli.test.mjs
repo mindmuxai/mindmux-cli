@@ -295,10 +295,11 @@ test('Cloud uses real SDK transport, validates binding, preserves expectedVersio
   transport.stderr?.on('data', () => {});
   await client.connect(transport); t.after(() => client.close());
   const tools = await client.listTools();
-  assert.equal(tools.tools.find(tool => tool.name === 'read_page').inputSchema.properties.brainId.const, 'chosen');
+  assert.equal(tools.tools.find(tool => tool.name === 'read_page').inputSchema.properties.brainId.const, undefined);
   const read = await client.callTool({ name: 'read_page', arguments: { id: 'cloud-auth' } });
   assert.equal(JSON.parse(read.content[0].text).version, cloudPageVersion);
-  assert.equal((await client.callTool({ name: 'read_page', arguments: { id: 'cloud-auth', brainId: 'different' } })).isError, true);
+  assert.ok(!(await client.callTool({ name: 'read_page', arguments: { id: 'cloud-auth', brainId: 'different' } })).isError);
+  assert.equal(calls.filter(call => call.name === 'read_page').at(-1).args.brainId, 'different');
   const failure = await client.callTool({ name: 'raw_failure', arguments: {} });
   assert.equal(failure.isError, true); assert.equal(failure.content[0].text, 'upstream failure preserved');
   const correction = await client.callTool({ name: 'mindmux_brain', arguments: {

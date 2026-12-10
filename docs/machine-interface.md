@@ -80,3 +80,15 @@ Operational errors can also use the regular error format above and exit 1. Do no
 ## Partial upgrade results
 
 `mmx update --yes --json` can return `status: "updated"` after the package installation succeeds while some connections fail to refresh. Inspect `warnings` and every `refresh.projects` entry before reporting success. A nonzero refresh-child exit with a valid report retains the per-project results and adds `refresh.execution` with `succeeded: false`, an available exit code/signal, and `interrupted`. Even if every reported project says refreshed, an interrupted child is not a completed refresh. Empty, truncated or invalid reports are not presented as successful structured results; they produce recovery warnings instead. The offline refresh command itself continues to exit nonzero when it has warnings.
+
+### Brain target selection
+
+`mmx schema brain OPERATION` advertises `brainId` → `--brain-id` and optional
+`server` → `--server` for every Brain operation. These select a Cloud target for
+that operation without rebinding; `server` requires `brainId`. The facade uses
+the same camelCase fields. Omission uses the confirmed project default. See
+[default and explicit access, workspace routing and recovery](cloud.md#defaults-and-explicit-access).
+Global MCP defaults require one client workspace root; workspace errors have
+`WORKSPACE_REQUIRED`, `WORKSPACE_AMBIGUOUS`, `WORKSPACE_UNAVAILABLE` or
+`WORKSPACE_CHANGED` codes and `outcome: not-started`. They must not cause a retry
+against the server process's startup repository.

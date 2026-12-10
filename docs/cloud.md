@@ -41,3 +41,79 @@ Status preserves raw error receipts and their timestamps. Later successful Cloud
 For package removal, project hook cleanup and optional global state removal, follow the [full uninstall guide](uninstall.md).
 
 `mmx logout` removes this CLI's local credentials for the selected server. It does not revoke other clients' authorization. Binding uses `.mindmux/preferences.json`; unknown preference fields are preserved. Cloud failures never silently switch writes to a local Brain.
+
+## Defaults and explicit access
+
+A project binding selects the **default** Brain for automatic memory. It is not
+an access restriction: Cloud authorization decides which Brains you can use.
+When the user requests another Cloud Brain, select it for that operation:
+
+```sh
+mmx brain index --brain-id OTHER_BRAIN_ID
+mmx brain read PAGE_ID --brain-id OTHER_BRAIN_ID
+mmx brain update PAGE_ID --brain-id OTHER_BRAIN_ID --expected-version VERSION --summary "Confirmed change" < replacement.md
+```
+
+All Brain operations accept `--brain-id ID`, with optional `--server URL` for
+that explicit target. Without `--server`, the project-configured Cloud endpoint is used, then the
+saved CLI-home endpoint, then the standard endpoint. Local/unbound defaults do
+not remove a saved Cloud endpoint. These flags do not change
+preferences or the default binding. Keep them on related search/read/write,
+read-back and recovery commands. An inaccessible/missing explicit Brain fails;
+it never falls back to the project default or local data. `brain status` reports
+the selected target without validating its permissions; perform a read to verify
+access. `brain bind` and `switch` still change the default explicitly.
+
+The `mindmux_brain` MCP facade accepts `brainId` and optional `server` with the
+same semantics. Raw Cloud MCP tools accept explicit IDs unchanged. Omitting a
+raw tool's `brainId` requests the confirmed Cloud default; upstream permissions
+and other input constraints still apply. Low-level `mmx mcp call` continues to
+require its own explicit arguments and does not supply a default.
+
+Facade/CLI write receipts record the actual target. One review can contain
+verified writes in several Brains, even when Page IDs coincide; `saved` rereads
+each recorded target. `already-covered` accepts the explicit target of its Page.
+Explicit delegation returns its target selectors for the native worker; pass them
+on its related operations. Review tokens remain tied to the project turn and default-binding generation;
+they are workflow metadata, not Cloud authorization. Raw Cloud writes do not
+register token-bearing review evidence.
+
+## MCP workspace routing and legacy global connections
+
+Setup-managed project launchers include `--project PATH`. This pins their
+default explicitly. Managed OpenCode/Antigravity launchers also retain their
+existing startup-directory scope check: launch them in the installed project (or
+a normal subdirectory), not another checkout. Generic pinned connections do not
+infer a different default from startup cwd. If the client supplies
+workspace roots, a default operation also checks that the pinned project matches
+one of them. User-specified Cloud access remains available through `brainId`.
+
+For a global `mmx mcp serve` connection without `--project`, default operations
+require exactly one available directory from the client's MCP roots. The server
+queries roots per request and handles roots-list-changed notifications. It does
+not treat the startup cwd as an implicit project selection, pick the first of
+several roots, or walk above a root to discover another project's binding.
+Clients without roots, empty/multiple roots, unavailable paths and mismatched
+pinned projects receive a structured workspace error before default access.
+An already-dispatched operation stays attached to its captured target; changing
+workspaces cannot redirect it. Rebinding an existing default requires a fresh
+connection. Explicit Cloud IDs work without a default workspace.
+
+For old global Antigravity configurations, run `mmx setup --agent antigravity`
+in each intended project. Review and disable/remove the old global MindMux entry
+in `~/.gemini/config/mcp_config.json`, then restart the client connection. Setup
+preserves user-managed global entries; upgrading the package alone does not
+remove them. Alternatively, configure separate explicitly pinned server entries
+with `mmx --project PATH mcp serve`. A global client that supports roots can keep
+its connection, subject to the unambiguous-workspace rule above.
+
+Explicit global calls without a uniquely selected project keep write/recovery
+metadata under `$MINDMUX_HOME/mcp-global` (normally
+`~/.mindmux-cli/mcp-global`), never in the startup repository. Follow the recovery
+command's metadata project and original `--brain-id`/`--server`; recovery only
+inspects the original target and never replays a write. Local CLI-home metadata
+is not uploaded to Cloud or made into a project binding.
+
+Protocol references: [MCP Roots](https://modelcontextprotocol.io/specification/2025-11-25/client/roots),
+[MCP Tools](https://modelcontextprotocol.io/specification/2025-11-25/server/tools),
+and [Antigravity MCP configuration](https://antigravity.google/docs/mcp/?tab=cli).

@@ -30,21 +30,22 @@ const version = raw => createHash('sha256').update(raw).digest('hex');
 // Preflight before entering a mutation/review or opening a Cloud connection.
 // Only local historic Roots without an H1 can supply a stored fallback title.
 export async function prepareRootBody(root, slug, body, expectedBinding) {
-  const { target, bindingKey } = expectedBinding || { target: requireBinding(root), bindingKey: targetKey(root) };
-  assertBrainTarget(root, { target, bindingKey });
+  const selection = expectedBinding || { target: requireBinding(root), bindingKey: targetKey(root) };
+  const { target } = selection;
+  assertBrainTarget(root, selection);
   let legacyRoot;
   if (target.kind === 'local') {
     rootCheck(slug);
     const path = join(target.directory, `${slug}.md`);
     if (existsSync(path)) {
       const api = await localBrainLibrary();
-      assertBrainTarget(root, { target, bindingKey });
+      assertBrainTarget(root, selection);
       legacyRoot = api.loadDoc(path);
     }
   }
   const preparedBody = rootBodyForWrite(body, legacyRoot);
-  assertBrainTarget(root, { target, bindingKey });
-  return { body: preparedBody, binding: { target, bindingKey } };
+  assertBrainTarget(root, selection);
+  return { body: preparedBody, binding: selection };
 }
 
 function localMutation(root, run) {
@@ -60,14 +61,16 @@ function localMutation(root, run) {
 export async function withBrain(root, run, expectedBinding) {
   // Keep preflight-derived content attached to its original binding generation.
   // A freshly captured adapter must not authorize it against a different Brain.
-  const { target, bindingKey } = expectedBinding || { target: requireBinding(root), bindingKey: targetKey(root) };
-  const checkTarget = () => assertBrainTarget(root, { target, bindingKey });
+  const selection = expectedBinding || { target: requireBinding(root), bindingKey: targetKey(root) };
+  const { target, bindingKey } = selection;
+  const checkTarget = () => assertBrainTarget(root, selection);
   checkTarget();
+  if (target.kind === 'unbound') requireBinding(root);
   if (target.kind === 'cloud') return withCloud(target.server, async call => {
     checkTarget();
     const resolved = await call('resolve_brain', { brainId: target.brainId });
     checkTarget();
-    if (resolved.status !== 'resolved') throw new Error('Bound Cloud Brain is unavailable. Rebind explicitly; no local fallback was used.');
+    if (resolved.status !== 'resolved') throw new Error('Selected Cloud Brain is unavailable or inaccessible. Check its ID and permissions; no fallback was used.');
     const invoke = (name, args = {}) => { checkTarget(); return call(name, { ...args, brainId: target.brainId }); };
     const index = async () => {
       const tools = (await call.listTools()).tools;
@@ -76,7 +79,7 @@ export async function withBrain(root, run, expectedBinding) {
       const rootPages = (await invoke('list_root_pages')).rootPages;
       return { path: 'brain/index.md', body: renderIndex(pages, rootPages), pages, rootPages, count: pages.length, source: 'page-list-compatibility' };
     };
-    return run({ target, bindingKey, invoke, index,
+    return run({ ...selection, invoke, index,
       reindex: () => invoke('reindex_brain'),
       list: async () => (await invoke('list_pages')).pages,
       read: id => invoke('read_page', { id }),

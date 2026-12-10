@@ -107,7 +107,7 @@ description: Use the bound MindMux Project Brain for project knowledge
 ---
 <!-- ${stamp} -->
 
-Use the workspace's MindMux MCP tool (mcp_${name}_mindmux_brain). Check operation=status before doing automatic memory work on each turn. If automatic memory is paused, skip proactive recall and writes; explicit user-requested Brain operations remain available. Use operation=recall with a focused query when project knowledge would help, and operation=read for relevant Pages. Use only the currently bound Brain. If MindMux is unavailable, continue the user's task.
+Use the workspace's MindMux MCP tool (mcp_${name}_mindmux_brain). Check operation=status before doing automatic memory work on each turn. If automatic memory is paused, skip proactive recall and writes; explicit user-requested Brain operations remain available. Use operation=recall with a focused query when project knowledge would help, and operation=read for relevant Pages. Automatic memory uses the current default Brain. For a user-specified Cloud Brain, pass brainId on each related operation without rebinding; Cloud permissions apply. If MindMux is unavailable, continue the user's task.
 
 ${MEMORY_POLICY}
 `;
