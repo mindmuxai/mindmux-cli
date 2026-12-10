@@ -44,7 +44,7 @@ export function supportReport(root) {
           ...(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(item.time) ? { time: item.time } : {}),
           ...(Number.isSafeInteger(item.durationMs) && item.durationMs >= 0 ? { durationMs: item.durationMs } : {}),
           ...(Number.isSafeInteger(item.bytes) && item.bytes >= 0 ? { bytes: item.bytes } : {}),
-          ...(['AUTH_BUSY', 'AUTH_REQUIRED'].includes(item.code) ? { code: item.code } : {}) });
+          ...(['AUTH_BUSY', 'AUTH_REQUIRED', 'AUTH_REFRESH_FAILED', 'AUTH_SESSION_CHANGED'].includes(item.code) ? { code: item.code } : {}) });
       } catch { report.configurationReadable = false; }
     }
   } catch (error) { if (error.code !== 'ENOENT') report.configurationReadable = false; }

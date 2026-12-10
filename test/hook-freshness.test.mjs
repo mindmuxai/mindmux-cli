@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, realpathSync, rmSync, readFileSync, existsSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, realpathSync, rmSync, readFileSync, existsSync, writeFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { execFile } from 'node:child_process';
@@ -60,9 +60,13 @@ for (const fail of [false, true]) {
     const second = await f.hook('prompt', { turn_id: 'two' });
     assert.match(second.hookSpecificOutput.additionalContext, /--review-token/);
     const receipt = readFileSync(join(f.root, '.mindmux/cli/last-codex-prompt.json'), 'utf8');
+    assert.equal(JSON.parse(receipt).status, 'emitted', 'the newer recall must succeed while the first request is pending');
+    const sessions = join(f.root, '.mindmux/cli/sessions');
+    const contexts = () => readdirSync(sessions).sort().map(name => [name, readFileSync(join(sessions, name), 'utf8')]);
+    const currentContext = contexts();
     cloud.release(); assert.deepEqual(await first, {});
     assert.equal(readFileSync(join(f.root, '.mindmux/cli/last-codex-prompt.json'), 'utf8'), receipt);
-    assert.equal(existsSync(join(f.root, '.mindmux/cli/sessions')), false);
+    assert.deepEqual(contexts(), currentContext, 'the old request must not replace the newer successful recall cache');
     assert.deepEqual(await f.hook('stop', { turn_id: 'two' }), {});
   });
 }
@@ -100,11 +104,12 @@ test('interruption while recall is pending suppresses its closed review token', 
   assert.equal(existsSync(join(f.root, '.mindmux/cli/last-codex-prompt.json')), false);
 });
 
-test('timeout fallback from an obsolete turn cannot replace the newer failure receipt', { timeout: 12000 }, async t => {
+test('timeout fallback from an obsolete turn cannot replace the newer successful receipt', { timeout: 12000 }, async t => {
   const f = fixture(t), cloud = await controlledCloud(t, f);
   const first = f.hook('prompt'); await cloud.ready;
   await f.hook('prompt', { turn_id: 'two' });
   const receipt = readFileSync(join(f.root, '.mindmux/cli/last-codex-prompt.json'), 'utf8');
+  assert.equal(JSON.parse(receipt).status, 'emitted');
   assert.deepEqual(await first, {});
   assert.equal(readFileSync(join(f.root, '.mindmux/cli/last-codex-prompt.json'), 'utf8'), receipt);
   cloud.release();

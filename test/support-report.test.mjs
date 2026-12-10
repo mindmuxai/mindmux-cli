@@ -23,6 +23,12 @@ test('support report is offline, read-only and excludes identity, paths, arbitra
   assert.equal(result.configurationReadable, true);
   assert.deepEqual(result.locks.map(lock => lock.state), ['unowned']);
   assert.deepEqual(result.receipts, [{ agent: 'codex', event: 'prompt', status: 'error', time: '2026-01-01T00:00:00.000Z', code: 'AUTH_BUSY' }]);
+  for (const code of ['AUTH_REFRESH_FAILED', 'AUTH_SESSION_CHANGED']) {
+    writeJson(join(root, '.mindmux/cli/last-codex-prompt.json'), { agent: 'codex', event: 'prompt', status: 'error', code, error: secret });
+    const updated = invoke();
+    assert.equal(updated.receipts[0].code, code);
+    assert.equal(JSON.stringify(updated).includes(secret), false);
+  }
   for (const privateValue of [secret, root, dir, server, 'private.example.invalid']) assert.equal(JSON.stringify(result).includes(privateValue), false);
   assert.equal(existsSync(lock), true, 'diagnostics must not acquire or remove locks');
   assert.throws(() => invoke('--online'), /local and read-only/);

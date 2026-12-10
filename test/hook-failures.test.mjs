@@ -82,7 +82,7 @@ test('slow successful RPCs preserve the review contract on budget exhaustion and
   assert.deepEqual(await hook('stop'), {});
 });
 
-test('a busy auth lock does not consume the entire hook deadline or block the user', { timeout: 15000 }, async t => {
+test('a valid-token hook succeeds while legacy authentication owns the credential lock', { timeout: 15000 }, async t => {
   const { root, hook } = fixture(t), cloud = await agentCloud(); t.after(() => cloud.close()); bind(root, cloud.serverUrl);
   let release, entered;
   const ready = new Promise(resolve => { entered = resolve; });
@@ -93,6 +93,8 @@ test('a busy auth lock does not consume the entire hook deadline or block the us
     const started = Date.now(), prompt = await hook('prompt');
     assert.ok(Date.now() - started < 3000, 'background recall should yield promptly to active Cloud work');
     assert.match(prompt.hookSpecificOutput.additionalContext, /--review-token/);
+    assert.equal(readJson(join(root, '.mindmux/cli/last-codex-prompt.json')).status, 'emitted');
+    assert.doesNotMatch(prompt.hookSpecificOutput.additionalContext, /MindMux recall failed/);
     assert.deepEqual(await hook('stop'), {});
   } finally { release(); await holder; }
 });
