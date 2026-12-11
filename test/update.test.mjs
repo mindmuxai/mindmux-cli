@@ -1,7 +1,7 @@
 import { runtimeEntry } from '../src/runtime.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, symlinkSync, rmSync, existsSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, symlinkSync, rmSync, existsSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { execFile } from 'node:child_process';
@@ -9,7 +9,7 @@ import { promisify } from 'node:util';
 import { checkUpdate, detectInstallation, notifyUpdate, update, formatUpdate, runCommand } from '../src/update.mjs';
 import { runMenu } from '../src/menu.mjs';
 import { refreshIntegrations, setup } from '../src/setup.mjs';
-import { connect } from '../src/integrations.mjs';
+import { connect, inspectHookOwnership } from '../src/integrations.mjs';
 import { writeJson, readJson } from '../src/storage.mjs';
 
 function fixture(t) {
@@ -213,8 +213,8 @@ test('Codex Interrupt respects the three-second limit on install and refresh of 
   await refreshIntegrations(f.root);
   const refreshed = readJson(path).hooks.Interrupt;
   assert.equal(refreshed.length, 2);
-  assert.deepEqual(refreshed[0], foreign);
-  assert.equal(refreshed[1].hooks[0].timeout, 3);
+  assert.deepEqual(refreshed.find(group => group.hooks[0].command === 'echo foreign-interrupt'), foreign);
+  assert.equal(refreshed.find(group => group.hooks[0].command !== 'echo foreign-interrupt').hooks[0].timeout, 3);
 });
 
 
@@ -297,4 +297,201 @@ test('valid output from an interrupted refresh remains explicitly incomplete', a
   assert.deepEqual(report.refresh.projects, partial.projects);
   assert.equal(report.refresh.execution.interrupted, true); assert.equal(report.refresh.execution.succeeded, false);
   assert.equal(report.refresh.execution.signal, 'SIGTERM'); assert.ok(report.refresh.warnings.length > 0);
+});
+
+test('source and unsupported installations refresh integrations under the update lock', async t => {
+  for (const kind of ['source', 'local', 'unknown']) {
+    const f = fixture(t), { deps, calls } = updateDependencies(f);
+    let refreshed = 0;
+    const result = await update(f.root, { yes: true }, { ...deps,
+      detect: async () => ({ kind, path: f.root, reason: 'Use original installer.' }),
+      refresh: async (root, options) => {
+        refreshed++; assert.equal(root, f.root); assert.equal(options.allProjects, true);
+        assert.equal(existsSync(join(f.home, 'update.lock')), true);
+        return { refreshed: true, projects: [{ project: f.root, refreshed: true }], warnings: ['Inspect project trust.'] };
+      },
+    });
+    assert.equal(refreshed, 1); assert.equal(result.status, 'manual'); assert.deepEqual(calls, []);
+    assert.match(formatUpdate(result), /Refreshed integrations/); assert.match(formatUpdate(result), /Inspect project trust/);
+    assert.equal(existsSync(join(f.home, 'update.lock')), false);
+  }
+});
+
+test('manual source check is read-only and never refreshes or creates locks', async t => {
+  const f = fixture(t), { deps, calls } = updateDependencies(f);
+  const result = await update(f.root, { check: true }, { ...deps,
+    detect: async () => ({ kind: 'source', path: f.root }),
+    refresh: async () => { throw new Error('must not refresh'); },
+  });
+  assert.equal(result.status, 'available'); assert.deepEqual(calls, []); assert.equal(existsSync(f.home), false);
+});
+
+function miseDependencies(f) {
+  const { deps, calls } = updateDependencies(f);
+  const installation = { kind: 'mise', manager: 'mise', path: join(f.dir, 'mise/0.1.1/node_modules/@mindmux/cli'), command: '/verified/bin/mise', manual: false, version: '0.1.1' };
+  return { calls, installation, deps: { ...deps,
+    detectMise: async () => installation, detect: async () => { throw new Error('mise must not probe npm/pnpm'); },
+    check: async () => { throw new Error('mise must not consult npm latest'); },
+    miseInfo: async () => ({ ...release, manager: 'mise', requested: '0.1', policyLimited: true }),
+    miseUpgrade: async (value, options) => {
+      assert.equal(value, installation); assert.equal(options.latest, '0.1.2');
+      assert.equal(existsSync(join(f.home, 'update.lock')), true);
+      return { installedVersion: '0.1.2', exec: { command: installation.command, argsPrefix: ['exec', 'npm:@mindmux/cli@0.1.2', '--', 'mmx'] } };
+    },
+  } };
+}
+
+test('mise update refreshes through the verified explicit-version execution wrapper', async t => {
+  const f = fixture(t), { deps, calls } = miseDependencies(f);
+  const result = await update(f.root, { yes: true, manager: 'mise' }, deps);
+  assert.equal(result.status, 'updated'); assert.equal(result.manager, 'mise');
+  assert.deepEqual(calls[0], { command: '/verified/bin/mise', args: ['exec', 'npm:@mindmux/cli@0.1.2', '--', 'mmx', '--project', f.root, 'update', '--refresh-integrations', '--json', '--all-projects'] });
+  assert.ok(calls.every(call => !['npm', 'pnpm', process.execPath].includes(call.command)));
+});
+
+test('mise policy-limited current result still refreshes locally without changing its request', async t => {
+  const f = fixture(t), { deps, calls } = miseDependencies(f);
+  let refreshes = 0;
+  const result = await update(f.root, { yes: true }, { ...deps,
+    miseInfo: async () => ({ current: '0.1.1', latest: '0.1.1', manager: 'mise', available: false, requested: '0.1.1', policyLimited: true }),
+    miseUpgrade: async () => { throw new Error('must not upgrade pinned version'); },
+    refresh: async () => { refreshes++; return { refreshed: false, warnings: [] }; },
+  });
+  assert.equal(result.status, 'current'); assert.equal(refreshes, 1); assert.deepEqual(calls, []);
+  assert.match(formatUpdate(result), /eligible under mise/); assert.doesNotMatch(formatUpdate(result), /latest stable/);
+});
+
+test('mise check-only does not run upgrades, refreshes or lock writes', async t => {
+  const f = fixture(t), { deps, calls } = miseDependencies(f);
+  const result = await update(f.root, { check: true }, { ...deps,
+    miseUpgrade: async () => { throw new Error('must not upgrade'); }, refresh: async () => { throw new Error('must not refresh'); },
+  });
+  assert.equal(result.status, 'available'); assert.deepEqual(calls, []); assert.equal(existsSync(f.home), false);
+});
+
+test('mise manual ownership result refreshes locally and explains the required installer action', async t => {
+  const f = fixture(t), { deps, installation, calls } = miseDependencies(f);
+  const reason = 'Project request is fixed. Use mise then refresh.';
+  const options = { ...deps,
+    detectMise: async () => ({ ...installation, manual: true, reason }),
+    miseInfo: async () => ({ current: '0.1.1', latest: '0.1.1', available: false, manager: 'mise', manual: true }),
+    refresh: async () => ({ refreshed: true, projects: [{ project: f.root, refreshed: true }], warnings: [] }),
+  };
+  const checked = await update(f.root, { check: true }, options);
+  assert.equal(checked.status, 'manual'); assert.equal(checked.refresh, undefined); assert.match(formatUpdate(checked), /Project request is fixed/);
+  const result = await update(f.root, { yes: true }, options);
+  assert.equal(result.status, 'manual'); assert.match(formatUpdate(result), /Refreshed integrations/); assert.deepEqual(calls, []);
+});
+
+test('mise mismatch or installer policy failure never invokes project refresh', async t => {
+  for (const action of [async () => { throw new Error('blocked by policy'); }, async () => ({ installedVersion: '0.1.0', exec: { command: '/mise', argsPrefix: [] } })]) {
+    const f = fixture(t), { deps, calls } = miseDependencies(f);
+    await assert.rejects(update(f.root, { yes: true }, { ...deps, miseUpgrade: action }), /policy|verification failed/);
+    assert.deepEqual(calls, []); assert.equal(existsSync(join(f.home, 'update.lock')), false);
+  }
+});
+
+test('runCommand closes stdin so a noninteractive installer can observe EOF', async () => {
+  const result = await runCommand(process.execPath, ['-e', "process.stdin.resume();process.stdin.on('end',()=>console.log('closed'))"], { timeout: 2000 });
+  assert.equal(result, 'closed');
+});
+
+test('legacy connections migrate under lock before the installer can delete their package', async t => {
+  const f = fixture(t), { deps, calls } = updateDependencies(f);
+  writeJson(join(f.root, '.mindmux/cli/setup.json'), { agents: { codex: { installed: { command: '/old/node', args: ['/old/mmx.mjs'] } } } });
+  writeJson(join(f.root, '.mindmux/cli/integrations.json'), { codex: { bin: '/old/mmx.mjs' } });
+  let migrated = false;
+  const result = await update(f.root, { yes: true }, { ...deps,
+    projects: () => ({ projects: [f.root], warnings: [], skipped: [] }),
+    refresh: async (_root, options) => {
+      assert.equal(existsSync(join(f.home, 'update.lock')), true);
+      assert.deepEqual(calls, []); assert.deepEqual(options.plan.projects, [f.root]); migrated = true;
+      return { refreshed: true, projects: [{ project: f.root, refreshed: true }], warnings: [] };
+    },
+    run: async (...args) => { assert.equal(migrated, true); return deps.run(...args); },
+  });
+  assert.equal(result.status, 'updated'); assert.equal(result.premigration.refreshed, true);
+});
+
+test('legacy migration failure or warning aborts installer and keeps per-project results', async t => {
+  for (const failed of [false, true]) {
+    const f = fixture(t), { deps, calls } = updateDependencies(f);
+    writeJson(join(f.root, '.mindmux/cli/integrations.json'), { codex: { bin: '/old/mmx.mjs', runtime: false } });
+    const premigration = { refreshed: false, projects: [{ project: f.root, refreshed: false, ...(failed ? { error: 'foreign edit', status: 'failed' } : {}) }], warnings: failed ? [] : ['Review malformed legacy configuration.'] };
+    const result = await update(f.root, { yes: true }, { ...deps, refresh: async () => premigration });
+    assert.equal(result.status, 'manual'); assert.deepEqual(result.premigration, premigration); assert.deepEqual(calls, []);
+    assert.match(formatUpdate(result), /Update was not installed/); assert.equal(existsSync(join(f.home, 'update.lock')), false);
+  }
+});
+
+test('legacy preparation never runs during cancellation or check-only commands', async t => {
+  const f = fixture(t), { deps, calls } = updateDependencies(f);
+  writeJson(join(f.root, '.mindmux/cli/integrations.json'), { codex: { bin: '/old/mmx.mjs' } });
+  const options = { ...deps, refresh: async () => { throw new Error('must not migrate'); }, prompts: { confirm: async () => false } };
+  assert.equal((await update(f.root, { check: true }, options)).status, 'available');
+  assert.equal((await update(f.root, {}, options)).status, 'cancelled');
+  assert.deepEqual(calls, []); assert.equal(existsSync(f.home), false);
+});
+
+test('already stable connection records do not add a pre-install refresh', async t => {
+  const f = fixture(t), { deps } = updateDependencies(f);
+  const entry = join(f.home, 'runtime/mmx');
+  writeJson(join(f.root, '.mindmux/cli/setup.json'), { agents: { codex: { installed: { command: entry } } } });
+  writeJson(join(f.root, '.mindmux/cli/integrations.json'), { codex: { bin: entry, runtime: true } });
+  mkdirSync(join(f.root, '.codex')); writeFileSync(join(f.root, '.codex/config.toml'), `[mcp_servers.mindmux_cli]\ncommand = ${JSON.stringify(entry)}\n`);
+  const result = await update(f.root, { yes: true }, { ...deps, refresh: async () => { throw new Error('stable record must not migrate'); } });
+  assert.equal(result.status, 'updated'); assert.equal(result.premigration, undefined);
+});
+
+test('stable hook receipts with actual relocated legacy commands migrate before installation', async t => {
+  const f = fixture(t), { deps, calls } = updateDependencies(f), previous = process.env.MINDMUX_HOME;
+  process.env.MINDMUX_HOME = f.home;
+  t.after(() => { if (previous === undefined) delete process.env.MINDMUX_HOME; else process.env.MINDMUX_HOME = previous; });
+  const quote = value => `'${value.replaceAll("'", "'\\''")}'`, root = realpathSync(f.root), entry = join(f.home, 'runtime/mmx');
+  const stable = `MINDMUX_HOME=${quote(f.home)} ${quote(entry)} --project ${quote(root)} hook --agent codex prompt`;
+  const moved = `env ${quote('MINDMUX_HOME=' + f.home)} ${quote(process.execPath)} '/missing/node_modules/@mindmux/cli/bin/mmx.mjs' --project ${quote(root)} hook --agent codex prompt`;
+  writeJson(join(f.root, '.mindmux/cli/integrations.json'), { codex: { bin: entry, runtime: true, commands: [stable] } });
+  writeJson(join(f.root, '.codex/hooks.json'), { hooks: { UserPromptSubmit: [{ hooks: [{ type: 'command', command: moved }] }] } });
+  assert.equal(inspectHookOwnership(f.root, 'codex').relocated.length, 1);
+  let migrated = false;
+  const result = await update(f.root, { yes: true }, { ...deps,
+    refresh: async () => { assert.deepEqual(calls, []); migrated = true; return { refreshed: true, projects: [{ project: f.root, refreshed: true }], warnings: [] }; },
+    run: async (...args) => { assert.equal(migrated, true); return deps.run(...args); },
+  });
+  assert.equal(result.status, 'updated'); assert.equal(result.premigration.refreshed, true);
+});
+
+test('stable MCP receipt with actual legacy launcher triggers migration before package replacement', async t => {
+  const f = fixture(t), { deps, calls } = updateDependencies(f), entry = join(f.home, 'runtime/mmx');
+  writeJson(join(f.root, '.mindmux/cli/setup.json'), { agents: { 'claude-code': { installed: { command: entry } } } });
+  writeJson(join(f.root, '.mcp.json'), { mcpServers: { mindmux: { command: '/missing/bin/node', args: ['/missing/node_modules/@mindmux/cli/bin/mmx.mjs', '--project', f.root, 'mcp', 'serve'] } } });
+  let migrated = false;
+  const result = await update(f.root, { yes: true }, { ...deps,
+    refresh: async () => { assert.deepEqual(calls, []); migrated = true; return { refreshed: true, projects: [{ project: f.root, refreshed: true }], warnings: [] }; },
+    run: async (...args) => { assert.equal(migrated, true); return deps.run(...args); },
+  });
+  assert.equal(result.status, 'updated'); assert.equal(result.premigration.refreshed, true);
+});
+
+test('unrecorded actual launchers are never treated as CLI-owned migration evidence', async t => {
+  const f = fixture(t), { deps } = updateDependencies(f);
+  writeJson(join(f.root, '.mcp.json'), { mcpServers: { mindmux: { command: '/someone/else/node' } } });
+  const result = await update(f.root, { yes: true }, { ...deps, refresh: async () => { throw new Error('unrecorded config must not trigger migration'); } });
+  assert.equal(result.status, 'updated'); assert.equal(result.premigration, undefined);
+});
+
+test('surviving stable setup receipt detects relocated hooks without an integration receipt', async t => {
+  const f = fixture(t), { deps, calls } = updateDependencies(f), previous = process.env.MINDMUX_HOME;
+  process.env.MINDMUX_HOME = f.home;
+  t.after(() => { if (previous === undefined) delete process.env.MINDMUX_HOME; else process.env.MINDMUX_HOME = previous; });
+  const quote = value => `'${value.replaceAll("'", "'\\''")}'`, root = realpathSync(f.root), entry = join(f.home, 'runtime/mmx');
+  const moved = `env ${quote('MINDMUX_HOME=' + f.home)} ${quote(process.execPath)} '/missing/node_modules/@mindmux/cli/bin/mmx.mjs' --project ${quote(root)} hook --agent codex prompt`;
+  writeJson(join(f.root, '.mindmux/cli/setup.json'), { agents: { codex: { installed: { command: entry, args: ['--project', root, 'mcp', 'serve'], env: { MINDMUX_HOME: f.home } } } } });
+  writeJson(join(f.root, '.codex/hooks.json'), { hooks: { UserPromptSubmit: [{ hooks: [{ type: 'command', command: moved }] }] } });
+  writeFileSync(join(f.root, '.codex/config.toml'), `[mcp_servers.mindmux_cli]\ncommand = ${JSON.stringify(entry)}\n`);
+  assert.equal(inspectHookOwnership(f.root, 'codex').relocated.length, 1);
+  const result = await update(f.root, { yes: true }, { ...deps,
+    refresh: async () => { assert.deepEqual(calls, []); return { refreshed: true, projects: [{ project: f.root, refreshed: true }], warnings: [] }; },
+  });
+  assert.equal(result.status, 'updated'); assert.equal(result.premigration.refreshed, true);
 });

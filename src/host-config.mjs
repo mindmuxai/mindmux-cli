@@ -1,6 +1,8 @@
 import { existsSync, readFileSync, lstatSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { homedir } from 'node:os';
+import { fileURLToPath } from 'node:url';
+import { equivalentMcpLauncher } from './managed-command.mjs';
 import { isDeepStrictEqual } from 'node:util';
 import { parse, stringify } from 'smol-toml';
 import { readJson, homeDir, preferences, DEFAULT_SERVER } from './storage.mjs';
@@ -39,6 +41,20 @@ export function requireModernOwnership(root, records = {}, agents = MODERN_AGENT
     }
   }
 }
+// A hook receipt cannot recover the original remote server/restoration policy
+// of a lost setup receipt. Never silently report a hooks-only refresh as a
+// complete migration while leaving an unrecorded CLI MCP transport behind.
+export function requireMcpRecords(root, records = {}) {
+  for (const agent of ['claude-code', 'codex']) {
+    if (records[agent]) continue;
+    const state = hostState(root, agent), args = state.entry?.args;
+    if (state.text.includes('# BEGIN mindmux-cli MCP') ||
+      (Array.isArray(args) && args.length === 4 && args[0] === '--project' && args[2] === 'mcp' && args[3] === 'serve') ||
+      (Array.isArray(args) && args.length === 5 && args[1] === '--project' && args[3] === 'mcp' && args[4] === 'serve')) {
+      throw new Error(`MCP ownership record is missing for ${state.path}. Restore setup.json from its configuration backup before continuing; hook records cannot reconstruct the original MCP connection.`);
+    }
+  }
+}
 export function launcher(root, agent) {
   return { command: runtimeEntry(), args: ['--project', root, 'mcp', 'serve'], env: { MINDMUX_HOME: homeDir(),
     ...(MODERN_AGENTS.includes(agent) ? { MINDMUX_PROJECT_HOST: agent } : {}) } };
@@ -70,7 +86,11 @@ function inheritedCodex(root) {
 }
 export function planHost(root, agent, previous, { migrate = false, remove = false, repair = false } = {}) {
   if (remove && !previous && MODERN_AGENTS.includes(agent)) return null;
-  const state = hostState(root, agent), desired = launcher(root, agent);
+  const state = hostState(root, agent), generated = launcher(root, agent);
+  // The receipt owns launcher slots, not user policy. Keep recorded stdio
+  // options and environment when replacing only the executable/argument path.
+  const desired = MODERN_AGENTS.includes(agent) || !previous?.installed ? generated
+    : { ...previous.installed, ...generated, env: { ...previous.installed.env, ...generated.env } };
   if (agent === 'opencode') {
     if (!remove) {
       // The host can prefer a package export or server entry over index.ts.
@@ -117,7 +137,8 @@ export function planHost(root, agent, previous, { migrate = false, remove = fals
       record: { name, installed, ruleHash: hashContent(guidance), configExisted: previous?.configExisted ?? existsSync(state.path), hadServers, original: null } };
   }
   const { data, key, entry, name, path } = state;
-  if (previous && !same(entry, previous.installed) && !(repair && entry === undefined)) throw new Error(`MindMux MCP entry changed outside the installer: ${path}. Preserve or repair it before continuing.`);
+  if (previous && !same(entry, previous.installed) && !(repair && entry === undefined)
+    && !equivalentMcpLauncher(entry, previous.installed, { project: root, home: homeDir(), currentCli: fileURLToPath(new URL('../bin/mmx.mjs', import.meta.url)), currentNode: process.execPath })) throw new Error(`MindMux MCP entry changed outside the installer: ${path}. Preserve or repair it before continuing.`);
   if (!previous && entry && same(entry, desired)) throw new Error(`MCP ownership record is missing for ${path}. Restore setup.json from its configuration backup before retrying; existing CLI transport cannot be treated as an original connection.`);
   if (!previous && entry && !same(entry, desired)) {
     if (!migrate || typeof entry.url !== 'string') throw new Error(`Existing ${name} MCP entry in ${path}. Use --migrate to explicitly replace a remote entry; it will be backed up.`);

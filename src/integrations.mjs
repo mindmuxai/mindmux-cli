@@ -1,7 +1,10 @@
+import { snapshot, transaction } from './configuration-transaction.mjs';
+import { equivalentHookCommand } from './managed-command.mjs';
 import { acquireProjectLock } from './project-lock.mjs';
 import { existsSync, readFileSync, realpathSync, rmSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isDeepStrictEqual } from 'node:util';
 import { readJson, writeJson, writeAtomic, removeFile, ignoreRuntime, homeDir } from './storage.mjs';
 import { guardPath } from './host-config.mjs';
 import { inspectHookAvailability, requireHooksAvailable } from './hook-availability.mjs';
@@ -82,19 +85,48 @@ const commandsOf = definition => definition.hooks?.map(hook => hook.command).fil
 
 // Match exact recorded/generated commands, never an arbitrary command containing "mindmux".
 // The setup launcher can recover ownership if only the integration receipt was lost.
-function ownedCommands(root, agent, manifest) {
+const hookOperations = {
+  SessionStart: 'session-start', UserPromptSubmit: 'prompt', Stop: 'stop', Interrupt: 'interrupt',
+  sessionStart: 'session-start', beforeSubmitPrompt: 'prompt', preToolUse: 'pre-tool', stop: 'stop',
+};
+function commandOwnership(root, agent, manifest) {
   const launcher = readJson(join(root, '.mindmux/cli/setup.json'), {}).agents?.[agent]?.installed;
   const args = launcher?.args;
-  const known = Object.values(definitions(root, agent)).flat().flatMap(commandsOf);
+  const evidence = [...(manifest[agent]?.commands || [])];
+  const receipt = manifest[agent];
+  if (typeof receipt?.bin === 'string') {
+    evidence.push(...Object.values(definitions(root, agent, { bin: receipt.bin, ...(typeof receipt.node === 'string' ? { node: receipt.node } : {}) })).flat().flatMap(commandsOf));
+  }
   if (Array.isArray(args) && args.length === 5 && args[1] === '--project' && args[2] === realpathSync(root) && args[3] === 'mcp' && args[4] === 'serve'
     && typeof launcher.command === 'string' && typeof args[0] === 'string') {
-    known.push(...Object.values(definitions(root, agent, { node: launcher.command, bin: args[0], home: launcher.env?.MINDMUX_HOME || homeDir() })).flat().flatMap(commandsOf));
+    evidence.push(...Object.values(definitions(root, agent, { node: launcher.command, bin: args[0], home: launcher.env?.MINDMUX_HOME || homeDir() })).flat().flatMap(commandsOf));
   }
   if (Array.isArray(args) && args.length === 4 && args[0] === '--project' && args[1] === realpathSync(root) && args[2] === 'mcp' && args[3] === 'serve') {
-    known.push(...Object.values(definitions(root, agent, { bin: launcher.command, home: launcher.env?.MINDMUX_HOME || homeDir() })).flat().flatMap(commandsOf));
+    evidence.push(...Object.values(definitions(root, agent, { bin: launcher.command, home: launcher.env?.MINDMUX_HOME || homeDir() })).flat().flatMap(commandsOf));
   }
-  return new Set([...(manifest[agent]?.commands || []), ...known]);
+  const owned = new Set([...evidence, ...Object.values(definitions(root, agent)).flat().flatMap(commandsOf)]);
+  const relocated = [];
+  const files = integrationFiles(root, agent);
+  for (const path of [files.hooks, files.legacyHooks].filter(Boolean)) {
+    guardPath(root, path);
+    const hooks = readJson(path, {}).hooks || {};
+    if (!hooks || typeof hooks !== 'object' || Array.isArray(hooks)) throw new Error(`Invalid hooks: ${path}`);
+    for (const [event, items] of Object.entries(hooks)) {
+      if (!Array.isArray(items)) throw new Error(`Invalid hook array: ${path}`);
+      if (!hookOperations[event]) continue;
+      for (const command of items.flatMap(commandsOf)) {
+        if (owned.has(command) || !evidence.length) continue;
+        if (evidence.some(recorded => equivalentHookCommand(command, recorded, {
+          project: realpathSync(root), home: homeDir(), agent, operation: hookOperations[event], currentCli: CLI_BIN, currentNode: process.execPath,
+        }))) {
+          owned.add(command); relocated.push({ path, event });
+        }
+      }
+    }
+  }
+  return { owned, relocated };
 }
+const ownedCommands = (root, agent, manifest) => commandOwnership(root, agent, manifest).owned;
 
 function withoutOwnedCommands(items, owned) {
   return items.flatMap(item => {
@@ -106,13 +138,50 @@ function withoutOwnedCommands(items, owned) {
   });
 }
 
+function mergeOwnedHandlers(items, desired, owned, event, agent) {
+  if (!desired.length) return withoutOwnedCommands(items, owned);
+  const target = desired[0];
+  const targetHook = target.hooks?.[0];
+  let replaced = false;
+  const result = items.flatMap(item => {
+    if (typeof item.command === 'string' && owned.has(item.command)) {
+      replaced = true;
+      return [{ ...target, ...item, command: target.command }];
+    }
+    if (!Array.isArray(item.hooks)) return [item];
+    const seenInGroup = [];
+    const hooks = item.hooks.flatMap(hook => {
+      if (!owned.has(hook.command)) return [hook];
+      replaced = true;
+      const next = { ...targetHook, ...hook, command: targetHook.command };
+      if (agent === 'codex' && event === 'Interrupt' && (!Number.isFinite(next.timeout) || next.timeout > 3)) next.timeout = 3;
+      if (seenInGroup.some(previous => isDeepStrictEqual(previous, next))) return [];
+      seenInGroup.push(next);
+      return [next];
+    });
+    return hooks.length ? [{ ...item, hooks }] : [];
+  });
+  const merged = replaced ? result : [...result, ...desired];
+  // Identical managed-only groups can arise when an old shared Claude hook
+  // was also copied into local settings. Distinct matchers or user handlers
+  // remain intact, including their deliberate ordering.
+  const seen = [];
+  return merged.filter(item => {
+    const managedOnly = item.command === target.command && typeof target.command === 'string'
+      || Array.isArray(item.hooks) && item.hooks.length > 0 && item.hooks.every(hook => hook.command === targetHook?.command);
+    if (!managedOnly) return true;
+    if (seen.some(previous => isDeepStrictEqual(previous, item))) return false;
+    seen.push(item); return true;
+  });
+}
+
 // Recognizing a historical shape is enough to report a conflict, never enough
 // to delete a command whose ownership cannot be established.
 const looksManaged = command => /(?:mmx|mindmux)(?:\.mjs)?['"]?\s+--project\s/.test(command)
   && /\shook --agent (?:codex|claude-code|cursor) (?:session-start|prompt|pre-tool|stop|interrupt)(?:\s|$)/.test(command);
 export function inspectHookOwnership(root, agent) {
   const files = integrationFiles(root, agent);
-  const owned = ownedCommands(root, agent, readJson(join(root, '.mindmux/cli/integrations.json'), {}));
+  const { owned, relocated } = commandOwnership(root, agent, readJson(join(root, '.mindmux/cli/integrations.json'), {}));
   const conflicts = []; let recognized = false;
   for (const path of [files.hooks, files.legacyHooks].filter(Boolean)) {
     guardPath(root, path);
@@ -126,7 +195,7 @@ export function inspectHookOwnership(root, agent) {
       }
     }
   }
-  return { recognized, conflicts: [...new Set(conflicts)] };
+  return { recognized, relocated, conflicts: [...new Set(conflicts)] };
 }
 export function requireHookOwnership(root, agent) {
   const state = inspectHookOwnership(root, agent);
@@ -159,6 +228,7 @@ export function connect(root, agent, { remove = false, availability, runtimePrep
   }
   // Validate both local and legacy shared configuration before mutating either.
   let legacy;
+  const legacyManaged = {};
   if (files.legacyHooks && existsSync(files.legacyHooks)) {
     const original = readJson(files.legacyHooks, {});
     legacy = { ...original };
@@ -167,6 +237,12 @@ export function connect(root, agent, { remove = false, availability, runtimePrep
       legacy.hooks = { ...legacy.hooks };
       for (const [event, items] of Object.entries(legacy.hooks)) {
         if (!Array.isArray(items)) throw new Error(`Invalid hook array ${event}: ${files.legacyHooks}`);
+        if (!remove) legacyManaged[event] = items.flatMap(item => {
+          if (item.command && previous.has(item.command)) return [item];
+          if (!Array.isArray(item.hooks)) return [];
+          const hooks = item.hooks.filter(hook => previous.has(hook.command));
+          return hooks.length ? [{ ...item, hooks }] : [];
+        });
         legacy.hooks[event] = withoutOwnedCommands(items, previous);
         if (!legacy.hooks[event].length) delete legacy.hooks[event];
       }
@@ -181,12 +257,10 @@ export function connect(root, agent, { remove = false, availability, runtimePrep
     if (settings.hooks !== undefined && (!settings.hooks || typeof settings.hooks !== 'object' || Array.isArray(settings.hooks))) throw new Error(`Invalid hooks object: ${files.hooks}`);
     settings.hooks = { ...settings.hooks };
     // Compute and validate everything before the first write.
-    for (const event of new Set([...Object.keys(settings.hooks), ...Object.keys(defs)])) {
+    for (const event of new Set([...Object.keys(settings.hooks), ...Object.keys(legacyManaged), ...Object.keys(defs)])) {
       const current = settings.hooks[event] || [];
       if (!Array.isArray(current)) throw new Error(`Invalid hook array ${event}: ${files.hooks}`);
-      const kept = withoutOwnedCommands(current, previous);
-      const desired = defs[event] || [];
-      settings.hooks[event] = [...kept, ...desired.filter(item => !kept.some(old => commandOf(old) === commandOf(item)))];
+      settings.hooks[event] = mergeOwnedHandlers([...current, ...(legacyManaged[event] || [])], defs[event] || [], previous, event, agent);
       if (!settings.hooks[event].length) delete settings.hooks[event];
     }
   }
@@ -229,11 +303,19 @@ export function inspectIntegrations(root) {
 
 // Public connect/disconnect must serialize with setup/remove/uninstall. Internal
 // setup transactions already hold this lock and call connect() directly.
-export function connectProject(root, agent, options = {}) {
+export async function connectProject(root, agent, options = {}) {
   integrationFiles(root, agent); // Validate the agent before creating runtime state.
   const runtime = join(root, '.mindmux/cli'); guardPath(root, runtime);
   mkdirSync(runtime, { recursive: true, mode: 0o700 });
   const release = acquireProjectLock(root);
-  try { return connect(root, agent, options); }
-  finally { release(); }
+  const interrupt = () => process.exit(130), terminate = () => process.exit(143);
+  process.on('SIGINT', interrupt); process.on('SIGTERM', terminate);
+  process.once('exit', release);
+  try {
+    const paths = [...Object.values(integrationFiles(root, agent)), join(root, '.mindmux/cli/integrations.json'), join(root, '.gitignore')];
+    return await transaction(root, snapshot(root, paths), () => connect(root, agent, options));
+  } finally {
+    process.removeListener('SIGINT', interrupt); process.removeListener('SIGTERM', terminate);
+    process.removeListener('exit', release); release();
+  }
 }
