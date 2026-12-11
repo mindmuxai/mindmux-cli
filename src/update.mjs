@@ -1,6 +1,5 @@
 import { acquireProcessLock } from './process-lock.mjs';
 import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
 import { existsSync, realpathSync, mkdirSync, rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -10,22 +9,33 @@ import { homeDir, readJson, writeJson } from './storage.mjs';
 import { updateProjects, refreshUpdateProjects } from './update-projects.mjs';
 import { VERSION } from './version.mjs';
 import { createSetupPrompts } from './prompts.mjs';
+import { inspectHookOwnership, AGENTS } from './integrations.mjs';
+import { guardPath, hostState } from './host-config.mjs';
+import { detectMiseInstallation, miseUpdateInfo, upgradeMise } from './mise.mjs';
 
 const PACKAGE = '@mindmux/cli';
 const REGISTRY = 'https://registry.npmjs.org';
 const PACKAGE_ROOT = fileURLToPath(new URL('..', import.meta.url));
 const DAY = 24 * 60 * 60 * 1000;
-const execute = promisify(execFile);
-export async function runCommand(command, args, options = {}) {
-  const { stdout } = await execute(command, args, { cwd: homedir(), timeout: 5000, maxBuffer: 2 * 1024 * 1024, ...options, encoding: 'utf8' });
-  return stdout.trim();
+export function runCommand(command, args, options = {}) {
+  return new Promise((resolve, reject) => {
+    const child = execFile(command, args, { cwd: homedir(), timeout: 5000, maxBuffer: 2 * 1024 * 1024, ...options, encoding: 'utf8' }, (error, stdout, stderr) => {
+      if (error) { error.stdout = stdout; error.stderr = stderr; reject(error); }
+      else resolve(stdout.trim());
+    });
+    // Installers must fail or finish without waiting for unavailable terminal input.
+    child.stdin?.end();
+  });
 }
 const canonical = path => { try { return realpathSync(path); } catch { return undefined; } };
 
 export async function detectInstallation({ packageRoot = PACKAGE_ROOT, run = runCommand, manager } = {}) {
-  if (manager && !['npm', 'pnpm'].includes(manager)) throw new Error('--manager must be npm or pnpm.');
+  if (manager && !['npm', 'pnpm', 'mise'].includes(manager)) throw new Error('--manager must be npm, pnpm or mise.');
   const current = canonical(packageRoot);
   if (existsSync(join(packageRoot, '.git')) || !current?.includes('/node_modules/')) return { kind: 'source', path: current || packageRoot };
+  const mise = await detectMiseInstallation({ packageRoot, run });
+  if (mise) return manager && manager !== 'mise' ? { ...mise, manual: true, reason: 'Mise owns this installation; the selected package manager cannot update it. Use --manager mise.' } : mise;
+  if (manager === 'mise') return { kind: 'unknown', path: current, reason: 'Mise ownership could not be verified. Use the original installer, then mmx update --refresh-integrations.' };
   const matches = [];
   for (const name of ['npm', 'pnpm']) {
     try {
@@ -99,13 +109,44 @@ function failedRefreshReport(error) {
   } };
 }
 
+function hasLegacyConnections(plan, home) {
+  const entry = join(home, 'runtime', 'mmx');
+  for (const project of plan.projects) {
+    const setup = join(project, '.mindmux/cli/setup.json');
+    const integrations = join(project, '.mindmux/cli/integrations.json');
+    guardPath(project, setup); guardPath(project, integrations);
+    const agents = readJson(setup, {}).agents || {};
+    if (Object.values(agents).some(record => record?.installed?.command !== entry)) return true;
+    const hooks = readJson(integrations, {});
+    if (Object.values(hooks).some(record => record?.runtime !== true || record?.bin !== entry)) return true;
+    // Receipts can still point at runtime after a user repairs or rolls back
+    // the actual config. Inspect only recorded agents using ownership-aware APIs.
+    for (const agent of [...new Set([...Object.keys(hooks), ...Object.keys(agents)])].filter(agent => AGENTS.includes(agent))) {
+      const state = inspectHookOwnership(project, agent);
+      if (state.relocated.length || state.conflicts.length) return true;
+    }
+    for (const agent of Object.keys(agents).filter(agent => ['claude-code', 'codex'].includes(agent))) {
+      if (hostState(project, agent).entry?.command !== entry) return true;
+    }
+  }
+  return false;
+}
+
 export async function update(root, flags = {}, dependencies = {}) {
-  if (flags.manager && !['npm', 'pnpm'].includes(flags.manager)) throw new Error('--manager must be npm or pnpm.');
+  if (flags.manager && !['npm', 'pnpm', 'mise'].includes(flags.manager)) throw new Error('--manager must be npm, pnpm or mise.');
   const run = dependencies.run || runCommand;
   const current = dependencies.current || VERSION;
-  const report = await (dependencies.check || checkUpdate)({ force: true, current });
-  if (flags.check) return { ...report, status: report.available ? 'available' : 'current' };
-  if (!report.available) {
+  // Metadata-only probing is cheap for ordinary npm/source installations.
+  // Already-current and check-only commands never need npm/pnpm ownership probes.
+  let installation = await (dependencies.detectMise || detectMiseInstallation)({ packageRoot: PACKAGE_ROOT, run });
+  if (installation && flags.manager && flags.manager !== 'mise') installation = { ...installation, manual: true, reason: 'Mise owns this installation; use --manager mise or its original installer.' };
+  const report = installation?.kind === 'mise'
+    ? await (dependencies.miseInfo || miseUpdateInfo)(installation, { run, current })
+    : await (dependencies.check || checkUpdate)({ force: true, current });
+  if (flags.check) return report.manual ? { ...report, status: 'manual', installation, message: installation.reason } : { ...report, status: report.available ? 'available' : 'current' };
+  if (report.available && !installation) installation = await (dependencies.detect || detectInstallation)({ run, manager: flags.manager });
+  const manual = installation && (installation.manual || !['global', 'mise'].includes(installation.kind));
+  if (!report.available || manual) {
     const lock = join(dependencies.home || homeDir(), 'update.lock');
     mkdirSync(dirname(lock), { recursive: true, mode: 0o700 });
     const release = acquireProcessLock(lock);
@@ -113,14 +154,12 @@ export async function update(root, flags = {}, dependencies = {}) {
     process.once('exit', release);
     try {
       const refresh = await (dependencies.refresh || refreshUpdateProjects)(root, { allProjects: true, home: dependencies.home || homeDir() });
-      return { ...report, status: 'current', refresh, warnings: refresh.warnings || [],
+      const needsInstaller = manual && (report.available || installation.manual);
+      return { ...report, status: needsInstaller ? 'manual' : 'current', ...(needsInstaller ? { installation, message: installation.kind === 'source' ? 'Source installation detected. Update your checkout and reinstall using your original source-install workflow; local changes were not modified.' : installation.reason } : {}), refresh, warnings: refresh.warnings || [],
         next: refreshNext(refresh) };
     } finally { process.removeListener('exit', release); release(); }
   }
-  if (!semver.satisfies(process.versions.node, report.node)) throw new Error(`MindMux ${report.latest} requires Node.js ${report.node}. Upgrade Node.js first.`);
-  const installation = await (dependencies.detect || detectInstallation)({ run, manager: flags.manager });
-  if (installation.kind !== 'global') return { ...report, status: 'manual', installation,
-    message: installation.kind === 'source' ? 'Source installation detected. Update your checkout and reinstall using your original source-install workflow; local changes were not modified.' : installation.reason };
+  if (report.node && !semver.satisfies(process.versions.node, report.node)) throw new Error(`MindMux ${report.latest} requires Node.js ${report.node}. Upgrade Node.js first.`);
   const plan = (dependencies.projects || updateProjects)(root, { allProjects: true, home: dependencies.home || homeDir() });
   if (!flags.yes) {
     if (!dependencies.prompts && !(process.stdin.isTTY && process.stderr.isTTY)) throw new Error('Run mmx update in an interactive terminal, or pass --yes.');
@@ -133,25 +172,48 @@ export async function update(root, flags = {}, dependencies = {}) {
   if (!releaseLock) throw new Error('Another update is active. Retry after it finishes; an unowned legacy lock requires inspection.');
   process.once('exit', releaseLock);
   try {
-    // Revalidate immediately before installing, including an explicit manager selection.
-    const latestDetection = await (dependencies.detect || detectInstallation)({ run, manager: installation.manager });
-    if (latestDetection.kind !== 'global' || latestDetection.path !== installation.path || latestDetection.globalRoot !== installation.globalRoot) throw new Error('Installation changed during confirmation. Rerun mmx update.');
-    const args = installation.manager === 'npm' ? ['install', '-g'] : ['add', '-g'];
-    const command = [...args, `${PACKAGE}@${report.latest}`, `--registry=${REGISTRY}`];
-    if (!flags.json) (dependencies.write || console.log)(`Installing MindMux ${report.latest} with ${installation.manager}…`);
-    try { await run(installation.manager, command, { timeout: 180000 }); }
-    catch (error) { throw new Error(`Update installation failed: ${[error.stderr, error.stdout].filter(Boolean).join('\n').trim() || error.message}. No project configuration was refreshed. Check permissions or your package-manager setup and retry; mmx does not invoke sudo.`); }
-    // pnpm may move the package into a different versioned directory. Resolve it again.
-    const globalRoot = await run(installation.manager, ['root', '-g']);
-    if (globalRoot !== installation.globalRoot) throw new Error('The package-manager global directory changed during installation. Check your installation before refreshing project connections.');
-    const newPackage = join(globalRoot, PACKAGE);
-    const newBin = join(newPackage, 'bin/mmx.mjs');
-    const installedVersion = await run(process.execPath, [newBin, '--version']);
-    if (installedVersion !== report.latest) throw new Error(`Package installation finished but version verification failed (expected ${report.latest}, received ${installedVersion}). Rerun mmx update --check and inspect your installation.`);
+    let premigration;
+    try {
+      if (hasLegacyConnections(plan, dependencies.home || homeDir())) {
+        // Save the currently runnable CLI and Node before its installer can
+        // remove either. Only recorded connections enter the ownership checks.
+        premigration = await (dependencies.refresh || refreshUpdateProjects)(root, { allProjects: true, home: dependencies.home || homeDir(), plan });
+      }
+    } catch (error) {
+      premigration = { refreshed: false, projects: [], warnings: [`Legacy integration preparation failed: ${error.message}`] };
+    }
+    if (premigration && (premigration.warnings?.length || premigration.projects?.some(project => project.error || project.status === 'failed'))) {
+      return { ...report, status: 'manual', installation, premigration, refresh: premigration,
+        message: 'Update was not installed because legacy connections could not be safely migrated before package replacement.',
+        warnings: premigration.warnings || [], next: 'Resolve the project errors with mmx doctor --fix or mmx update --refresh-integrations, then retry mmx update. The package installer was not run.' };
+    }
+    let installedVersion, nextExec;
+    if (installation.kind === 'mise') {
+      if (!flags.json) (dependencies.write || console.log)(`Installing MindMux ${report.latest} with mise…`);
+      const result = await (dependencies.miseUpgrade || upgradeMise)(installation, { run, root, latest: report.latest });
+      installedVersion = result.installedVersion;
+      nextExec = result.exec;
+      if (installedVersion !== report.latest || !nextExec || typeof nextExec.command !== 'string' || !Array.isArray(nextExec.argsPrefix)) throw new Error('Mise version verification failed. No post-install integration refresh was attempted.');
+    } else {
+      // Revalidate immediately before installing, including an explicit manager selection.
+      const latestDetection = await (dependencies.detect || detectInstallation)({ run, manager: installation.manager });
+      if (latestDetection.kind !== 'global' || latestDetection.path !== installation.path || latestDetection.globalRoot !== installation.globalRoot) throw new Error('Installation changed during confirmation. Rerun mmx update.');
+      const args = installation.manager === 'npm' ? ['install', '-g'] : ['add', '-g'];
+      const command = [...args, `${PACKAGE}@${report.latest}`, `--registry=${REGISTRY}`];
+      if (!flags.json) (dependencies.write || console.log)(`Installing MindMux ${report.latest} with ${installation.manager}…`);
+      try { await run(installation.manager, command, { timeout: 180000 }); }
+      catch (error) { throw new Error(`Update installation failed: ${[error.stderr, error.stdout].filter(Boolean).join('\n').trim() || error.message}. No post-install integration refresh was attempted. Check permissions or your package-manager setup and retry; mmx does not invoke sudo.`); }
+      const globalRoot = await run(installation.manager, ['root', '-g']);
+      if (globalRoot !== installation.globalRoot) throw new Error('The package-manager global directory changed during installation. Check your installation before refreshing project connections.');
+      const newBin = join(globalRoot, PACKAGE, 'bin/mmx.mjs');
+      installedVersion = await run(process.execPath, [newBin, '--version']);
+      if (installedVersion !== report.latest) throw new Error(`Package installation finished but version verification failed (expected ${report.latest}, received ${installedVersion}). Rerun mmx update --check and inspect your installation.`);
+      nextExec = { command: process.execPath, argsPrefix: [newBin] };
+    }
     const warnings = [];
     let refresh;
     try {
-      refresh = JSON.parse(await run(process.execPath, [newBin, '--project', root, 'update', '--refresh-integrations', '--json', '--all-projects'], { timeout: 30000 }));
+      refresh = JSON.parse(await run(nextExec.command, [...nextExec.argsPrefix, '--project', root, 'update', '--refresh-integrations', '--json', '--all-projects'], { timeout: 30000 }));
       warnings.push(...(refresh.warnings || []));
     } catch (error) {
       refresh = failedRefreshReport(error);
@@ -162,15 +224,15 @@ export async function update(root, flags = {}, dependencies = {}) {
       const pathVersion = await run('mmx', ['--version']);
       if (pathVersion !== report.latest) warnings.push(`Your shell resolves mmx ${pathVersion}, not ${report.latest}. Check PATH for multiple installations.`);
     } catch { warnings.push('Could not verify mmx on PATH. Check PATH or reopen your terminal.'); }
-    return { ...report, status: 'updated', manager: installation.manager, installedVersion, refresh, warnings,
+    return { ...report, status: 'updated', manager: installation.manager, installedVersion, ...(premigration ? { premigration } : {}), refresh, warnings,
       next: refresh ? refreshNext(refresh) : 'Resolve the refresh warning, then run mmx update --refresh-integrations.' };
   } finally { process.removeListener('exit', releaseLock); releaseLock(); }
 }
 
 export function formatUpdate(report) {
   if (report.status === 'cancelled') return 'Update cancelled.';
-  if (report.status === 'manual') return `${report.message}\nCurrent installation: ${report.installation.path}\nSee docs/installation.md for the original installation workflow.`;
-  if (report.status === 'current') return `MindMux ${report.current} is up to date (latest stable: ${report.latest}).${formatRefresh(report)}${(report.warnings || []).map(warning => `\n• ${warning}`).join('')}${report.next ? `\n\n${report.next}` : ''}`;
+  if (report.status === 'manual') return `${report.message}\nCurrent installation: ${report.installation.path}\nSee docs/installation.md for the original installation workflow.${formatRefresh(report)}${(report.warnings || []).map(warning => `\n• ${warning}`).join('')}${report.next ? `\n\n${report.next}` : ''}`;
+  if (report.status === 'current') return `${report.manager === 'mise' ? `MindMux ${report.current} has no newer release eligible under mise's global version request and policies.` : `MindMux ${report.current} is up to date (latest stable: ${report.latest}).`}${formatRefresh(report)}${(report.warnings || []).map(warning => `\n• ${warning}`).join('')}${report.next ? `\n\n${report.next}` : ''}`;
   if (report.status === 'available') return `Update available: ${report.current} → ${report.latest}\nRun mmx update to upgrade.`;
   return `\n✓ Updated MindMux to ${report.installedVersion}.${formatRefresh(report)}\n${report.warnings.map(warning => `\n• ${warning}`).join('')}\n\n${report.next}`;
 }

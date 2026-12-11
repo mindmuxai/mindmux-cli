@@ -86,20 +86,20 @@ Stop records memory status without blocking answers or forcing another turn.
 const UPDATE_HELP = `mmx update — upgrade MindMux CLI and refresh managed integrations
 
 Run from a connected project, or pass --project PATH:
-  mmx update                         check, confirm and upgrade with the owning npm/pnpm installer
+  mmx update                         check, confirm and upgrade with the owning npm/pnpm/mise installer
   mmx update --check                  check only; never install or change project files
   mmx update --check --json           machine-readable release check for agents
   mmx update --yes --json             upgrade without a terminal prompt; inspect warnings and refresh results
   mmx update --refresh-integrations   refresh offline using this CLI; do not install or check a release
   mmx update --all-projects           explicit alias for the default recorded-project refresh scope
-  mmx update --manager npm|pnpm        select an installer only if it owns this installation
+  mmx update --manager npm|pnpm|mise   select an installer only if it owns this installation
 
 Updates provision an independent Node/CLI runtime and refresh Hook commands and MCP launchers, and remove legacy MindMux instruction blocks in the current
 and recorded managed projects, even when this CLI is already current. Unrecorded
 projects need the refresh command from their own directory. Partial failures are
 reported per project; package installation alone does not prove integrations work.
 Login, Brain bindings and Brain data are preserved. No setup or clean is needed.
-Migrated hooks keep working after external npm/pnpm upgrades using the last provisioned runtime.
+Migrated hooks keep working after external npm/pnpm/mise upgrades using the last provisioned runtime.
 Run the offline refresh below to synchronize it. Legacy launchers need this one-time migration.
 
 First migration from legacy releases (use the new runtime-capable release):
@@ -112,8 +112,13 @@ Subsequent manual upgrades (use the original installer):
   # Or: pnpm add -g @mindmux/cli@latest
   mmx update --refresh-integrations
 
-For mise or source installations, upgrade through the original installation workflow,
-then run mmx update --refresh-integrations. Do not install a second global copy.
+Globally managed mise installations use mise's eligible release and policies; project
+version requests are never changed. Source or unverified installations receive manual
+upgrade guidance, but owned integrations are still refreshed using this running CLI.
+After an external mise upgrade, run mmx update --refresh-integrations as well.
+If legacy hooks already fail, run that command from a runnable new CLI. Preserved
+installation records permit path-only repairs, including manually edited version paths.
+Do not install a second global copy or delete ownership records to bypass a conflict.
 Do not use sudo automatically or replace a source checkout with a registry package.
 
 After upgrading, restart affected agents/MCP services and review any changed hook
@@ -214,7 +219,7 @@ For optional local data/login deletion and manual recovery, see docs/uninstall.m
     return result;
   }
   if (command === 'update') {
-    if (action || rest.length) throw usageError('Run mmx update [--check] [--yes] [--json] [--manager npm|pnpm].');
+    if (action || rest.length) throw usageError('Run mmx update [--check] [--yes] [--json] [--manager npm|pnpm|mise].');
     if (flags['refresh-integrations']) {
       if (flags.check || flags.manager) throw usageError('Integration refresh cannot be combined with update selection flags.');
       // Older updaters call this entry without --all-projects after installing a release.
@@ -315,7 +320,7 @@ For optional local data/login deletion and manual recovery, see docs/uninstall.m
     output({ initialized: true, binding: binding(root), next: 'mmx connect --agent cursor' }); return;
   }
   if (command === 'connect' || command === 'disconnect') {
-    output(connectProject(root, need(flags.agent, '--agent'), { remove: command === 'disconnect' })); return;
+    output(await connectProject(root, need(flags.agent, '--agent'), { remove: command === 'disconnect' })); return;
   }
   if (command === 'status') {
     const { status, formatStatus } = await import('./status.mjs');

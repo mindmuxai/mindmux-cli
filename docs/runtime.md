@@ -1,12 +1,12 @@
 # Independent integration runtime
 
-`mmx setup`, `mmx connect` and managed connection refresh install a private integration runtime in `$MINDMUX_HOME/runtime` (default `~/.mindmux-cli/runtime`). Hooks and setup-managed MCP servers invoke its stable `mmx` launcher. They do not invoke the npm/pnpm package directory or the original Node executable.
+`mmx setup`, `mmx connect` and managed connection refresh install a private integration runtime in `$MINDMUX_HOME/runtime` (default `~/.mindmux-cli/runtime`). Hooks and setup-managed MCP servers invoke its stable `mmx` launcher. They do not invoke the npm/pnpm/mise package directory or the original Node executable.
 
 The runtime contains a copy of Node, CLI code, skills, brain.md assets and the production dependency graph. pnpm links are materialized as links **within** the runtime. It uses the same CLI login and explicit project bindings; it does not create another account or Brain.
 
 ## Upgrade and migration
 
-After migration, prefer `mmx update`. It upgrades the management CLI using its owning installer, provisions and verifies the integration runtime, then refreshes current and recorded projects. This also migrates older Node/package-path launchers. Unrecorded connect-only projects must be refreshed from their own directory.
+After migration, prefer `mmx update`. The new updater migrates recorded legacy integrations before replacing its package and stops installation if that migration fails; already migrated projects keep their verified runtime during the upgrade. It upgrades the management CLI using its owning installer, provisions and verifies the integration runtime, then refreshes current and recorded projects. This also migrates older Node/package-path launchers. Unrecorded connect-only projects must be refreshed from their own directory.
 
 ### First migration from legacy releases
 
@@ -16,7 +16,7 @@ For releases such as 0.1.11, migrate **before** replacing the global package. Us
 npx --yes --package=@mindmux/cli@latest mmx update --refresh-integrations --json
 ```
 
-Confirm `runtimeReady: true`, no warnings and successful refreshes for the intended projects. Resolve failures while the original global package and Node still exist. Run the same isolated command in unrecorded connect-only projects as well. Then update the global package with its original npm/pnpm installer. Do not use the legacy 0.1.11 package itself as the isolated migration candidate: it does not implement independent runtimes.
+Confirm `runtimeReady: true`, no warnings and successful refreshes for the intended projects. Resolve failures while the original global package and Node still exist. Run the same isolated command in unrecorded connect-only projects as well. Then update the global package with its original installer (npm, pnpm or mise). Do not use the legacy 0.1.11 package itself as the isolated migration candidate: it does not implement independent runtimes.
 
 The published old updater replaces the package before new code can run. Its first migration therefore cannot guarantee preservation of a legacy entrypoint if candidate validation fails after that path has already been retired. Pre-migration avoids this ordering problem. The new CLI cannot retroactively change the old updater.
 
@@ -31,6 +31,20 @@ mmx update --refresh-integrations
 Once migrated, an external package upgrade/removal does not remove the running integration runtime. It keeps the last provisioned version until a refresh/setup installs the new runtime. Package installation alone does not synchronize integrations. `mmx status` and `mmx doctor` show management and integration runtime versions.
 
 **One-time legacy limitation:** old hooks that already point to a deleted package or Node cannot run migration themselves. Run the new CLI's refresh command above, preserving installation records. Never delete project records to repair a stale path. Review warnings for each project, restart agents/MCP services and approve host trust prompts where required. Runtime installation does not approve Codex hook trust.
+
+### Recovering already broken or manually edited legacy paths
+
+Run a runnable new CLI in the affected project:
+
+```sh
+mmx update --refresh-integrations --json
+```
+
+If `mmx` on PATH is unavailable, use the isolated `npx` command above or invoke the newly installed CLI with the original installer, for example `mise exec -- mmx update --refresh-integrations --json`. Do not reinstall with a different manager or delete `.mindmux/cli/setup.json` and `integrations.json`.
+
+Recovery uses recorded installation evidence. It accepts path-only changes between recognized MindMux package/Node launchers, including mise paths containing the version twice and manually repaired version paths. Project, CLI home, agent, operation, arguments and environment must still match. Hooks and MCP are migrated together; unrelated handlers, matchers, handler settings, server options and original remote-connection restoration records are retained. Setup and `doctor --fix` use the same ownership rules. Connect/disconnect changes are backed up and transactional as well.
+
+A missing hook receipt can be reconstructed from the project's setup launcher. Connect-only hooks can use their own integration receipt. Without sufficient records, or when options/commands have changed beyond installation paths, recovery stops and preserves configuration. Restore the corresponding ownership record from a verified configuration backup or review and remove only the obsolete MindMux handlers; never delete unrelated settings or manufacture a missing MCP restoration record. See the per-project warnings: `runtimeReady: true` alone does not mean every project migrated successfully.
 
 ## Safety and lifecycle
 

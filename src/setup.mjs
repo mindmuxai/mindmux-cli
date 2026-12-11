@@ -1,19 +1,19 @@
 import { planLegacyHookRemoval, applyLegacyHookRemoval } from './legacy-hook-migration.mjs';
 import { acquireProjectLock } from './project-lock.mjs';
-import { beginFileTransaction } from './file-transaction.mjs';
+import { snapshot, transaction } from './configuration-transaction.mjs';
 import { ensureRuntime } from './runtime.mjs';
 import { CliError, errorResult } from './errors.mjs';
-import { existsSync, readFileSync, mkdirSync, rmSync, statSync, chmodSync } from 'node:fs';
+import { existsSync, readFileSync, mkdirSync, rmSync } from 'node:fs';
 import { join, basename } from 'node:path';
 import { homedir } from 'node:os';
-import { randomUUID, createHash } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { UnauthorizedError } from '@modelcontextprotocol/sdk/client/auth.js';
 import { binding, preferences, mergePreferences, readJson, writeJson, writeAtomic, removeFile, homeDir, DEFAULT_SERVER, serverUrl, ignoreRuntime } from './storage.mjs';
 import { login, credentialPath, withCloud } from './cloud.mjs';
 import { AGENTS, connect, integrationFiles, managedBlock, requireHookOwnership, discoverHookAgents } from './integrations.mjs';
 import { localCommand } from './brain.mjs';
-import { planHost, hostState, guardPath, mcpPath, requireModernOwnership } from './host-config.mjs';
+import { planHost, guardPath, mcpPath, requireModernOwnership, requireMcpRecords } from './host-config.mjs';
 import { probeHostLaunchers } from './mcp-server.mjs';
 import { inspectHookAvailability, requireHooksAvailable } from './hook-availability.mjs';
 import { inspectCodexHooks } from './codex-hooks.mjs';
@@ -60,37 +60,6 @@ function pathsFor(root, agents) {
   return [...new Set([join(root, '.mindmux/preferences.json'), join(root, '.gitignore'), setupPath(root), join(root, '.mindmux/cli/integrations.json'),
     ...agents.flatMap(agent => [...integrationPaths(root, agent),
       ...(supported.includes(agent) ? [mcpPath(root, agent)] : []), ...legacyHookPaths(root, agent)])])];
-}
-function snapshot(root, paths) {
-  return paths.map(path => {
-    guardPath(root, path);
-    return { path, content: existsSync(path) ? readFileSync(path, 'utf8') : null, mode: existsSync(path) ? statSync(path).mode & 0o777 : null };
-  });
-}
-async function transaction(root, files, run) {
-  for (const file of files) {
-    guardPath(root, file.path);
-    const current = existsSync(file.path) ? readFileSync(file.path, 'utf8') : null;
-    if (current !== file.content) throw new Error(`Configuration changed during preparation: ${file.path}. Retry without overwriting the external edit.`);
-  }
-  const backup = join(homeDir(), 'backups', createHash('sha256').update(root).digest('hex'), `${Date.now()}-${randomUUID()}.json`);
-  writeJson(backup, { project: root, createdAt: new Date().toISOString(), files });
-  const journal = beginFileTransaction(root, files, backup);
-  const interrupted = () => {
-    try { journal.rollback(); } catch (error) { console.error(`Interrupted setup rollback failed: ${error.message}. Backup: ${backup}`); }
-  };
-  process.prependOnceListener('exit', interrupted);
-  try {
-    const result = await journal.run(run);
-    const completion = journal.commit();
-    process.removeListener('exit', interrupted);
-    return { ...result, backup, ...(completion.cleanupPending ? { cleanupPending: true, warnings: [...(result.warnings || []), 'Configuration committed; private journal cleanup is pending. Restore CLI home permissions and retry.'] } : {}) };
-  }
-  catch (error) {
-    process.removeListener('exit', interrupted);
-    try { journal.rollback(); } catch (rollback) { throw new Error(`${error.message}; rollback failed: ${rollback.message}. Backup: ${backup}`); }
-    throw new Error(`${error.message} Project configuration restored. Backup: ${backup}`);
-  }
 }
 function applyHostPlan(plan) {
   for (const file of [plan, plan?.extra].filter(Boolean)) {
@@ -144,7 +113,11 @@ export async function refreshIntegrations(root, { runtimePrepared = false } = {}
     const integrations = readJson(join(runtime, 'integrations.json'), {});
     const setupAgents = Object.keys(manifest.agents || {});
     const agents = [...new Set([...setupAgents, ...Object.keys(integrations)])];
-    if (!agents.length) return { refreshed: false, agents: [] };
+    requireMcpRecords(root, manifest.agents);
+    if (!agents.length) {
+      for (const agent of AGENTS) requireHookOwnership(root, agent);
+      return { refreshed: false, agents: [] };
+    }
     if (agents.some(agent => !managedAgents.includes(agent)) || setupAgents.some(agent => !supported.includes(agent))) throw new Error('Unknown managed agent. Inspect the installation before refreshing.');
     if (!runtimePrepared) ensureRuntime();
     const files = snapshot(root, pathsFor(root, agents));
@@ -425,14 +398,7 @@ export function planUninstallProject(root) {
   }
   // Do not report success if a CLI MCP launcher lost its restoration record.
   requireModernOwnership(root, manifest.agents);
-  for (const agent of legacyAgents) {
-    const state = hostState(root, agent), args = state.entry?.args;
-    if (!manifest.agents?.[agent] && (state.text.includes('# BEGIN mindmux-cli MCP') ||
-      (Array.isArray(args) && args.length === 4 && args[0] === '--project' && args[2] === 'mcp' && args[3] === 'serve') ||
-      (Array.isArray(args) && args.length === 5 && args[1] === '--project' && typeof args[2] === 'string' && args[3] === 'mcp' && args[4] === 'serve'))) {
-      throw new Error(`MCP ownership record is missing for ${state.path}. Restore setup.json from its configuration backup before uninstalling.`);
-    }
-  }
+  requireMcpRecords(root, manifest.agents);
   const names = [...agents].sort();
   if (names.some(agent => !managedAgents.includes(agent))) throw new Error('Unknown integration agent. Review ownership before uninstalling.');
   const plans = preflight(root, names, manifest, false, true, false, true);
