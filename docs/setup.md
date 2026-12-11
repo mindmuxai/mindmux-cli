@@ -4,7 +4,9 @@
 
 Run `mmx setup` inside the project you want to connect.
 
-Use the Up/Down arrow keys and Enter to select agents, Workspaces, Projects, and confirmations. Select **+ Create a new Project** to create a Project; only its name requires typing. Empty, overlong, and duplicate names are validated in place so you can correct them without restarting. Cancelling creation returns to the Project menu; Ctrl+C exits setup.
+Choose agents with Up/Down to move, Space to toggle each checkbox, and Enter to confirm any combination. Detected agents are labeled and preselected; you can select or deselect any agent. Select at least one agent to continue. If none are detected, no agents are preselected.
+
+Workspaces, Projects, and confirmations use single-select menus with Up/Down and Enter. Select **+ Create a new Project** to create a Project; only its name requires typing. Empty, overlong, and duplicate names are validated in place so you can correct them without restarting. Cancelling creation returns to the Project menu; Ctrl+C exits setup.
 
 The wizard also handles browser login. It installs project-level MCP and agent integration configuration, then performs a real stdio MCP handshake and a read-only recall check.
 
