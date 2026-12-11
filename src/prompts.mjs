@@ -1,21 +1,26 @@
-import { input, select } from '@inquirer/prompts';
+import { checkbox, input, select } from '@inquirer/prompts';
 
 // Keep terminal UI on stderr so stdout remains machine-readable JSON.
 export function createSetupPrompts(context = { input: process.stdin, output: process.stderr }) {
   const choose = (message, choices, initial) => select({ message, choices, default: initial, pageSize: 10 }, context);
   return {
-    agents: installed => {
-      const choices = [
-        { name: 'Claude Code', value: 'claude-code' },
-        { name: 'Codex', value: 'codex' },
-        { name: 'Claude Code and Codex', value: 'claude-code,codex' },
-        { name: 'OpenCode 2.x', value: 'opencode' },
-        { name: 'Antigravity CLI', value: 'antigravity' },
-        { name: 'OpenCode and Antigravity CLI', value: 'opencode,antigravity' },
+    agents: async installed => {
+      const detected = new Set(installed);
+      const agents = [
+        ['Claude Code', 'claude-code'], ['Codex', 'codex'],
+        ['OpenCode 2.x', 'opencode'], ['Antigravity CLI', 'antigravity'],
       ];
-      const initial = installed.join(',') || 'claude-code,codex';
-      if (!choices.some(item => item.value === initial)) choices.push({ name: 'All detected agents', value: initial });
-      return choose('Which agents should be connected?', choices, initial);
+      const selected = await checkbox({
+        message: 'Which agents should be connected?',
+        choices: agents.map(([name, value]) => ({
+          name: detected.has(value) ? `${name} (detected)` : name,
+          short: name, value, checked: detected.has(value),
+        })),
+        validate: choices => choices.length > 0 || 'Select at least one agent.',
+        pageSize: 10,
+      }, context);
+      // Keep the setup/--agent contract independent of the terminal widget.
+      return selected.join(',');
     },
     choose,
     confirm: message => choose(message, [
