@@ -27,7 +27,7 @@ cd /path/to/your/project
 mmx setup
 ```
 
-Use the arrow keys and Enter to choose your agent, Workspace and Project, or create a new Project. Setup handles browser login, the agent’s project configuration, then checks the connection.
+Use the arrow keys and Space to select agents, then Enter to confirm. Choose your Workspace and Project with the arrow keys and Enter, or create a new Project. Setup handles browser login, the agent’s project configuration, then checks the connection.
 
 **Restart your agent and approve its trust prompts.** In Codex, also review the installed hooks with `/hooks`. You can then work as usual: the agent can retrieve project knowledge and save confirmed decisions. You do not need to mention Brain in every request.
 

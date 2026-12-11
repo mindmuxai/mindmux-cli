@@ -19,16 +19,60 @@ function terminal(t) {
     }
     assert.fail(`Prompt did not display: ${text}`);
   };
-  return { prompts: createSetupPrompts({ input, output }), input, waitFor };
+  return { prompts: createSetupPrompts({ input, output }), input, waitFor, screen: () => screen };
 }
 
-test('agent choices accept arrow keys and Enter without typed agent identifiers', async t => {
+test('agent checkboxes allow Codex plus OpenCode while deselecting detected Claude Code', async t => {
   const { prompts, input, waitFor } = terminal(t);
   const result = prompts.agents(['claude-code']);
   await waitFor('Which agents');
+  input.write(' '); // Deselect detected Claude Code.
   input.write('\x1b[B'); // Down: Claude Code -> Codex.
+  input.write(' ');
+  input.write('\x1b[B'); // Down: Codex -> OpenCode.
+  input.write(' ');
   input.write('\r');
+  assert.equal(await result, 'codex,opencode');
+});
+
+test('detected agents are visibly preselected and returned once in menu order', async t => {
+  const { prompts, input, waitFor, screen } = terminal(t);
+  const result = prompts.agents(['antigravity', 'codex', 'opencode', 'codex', 'unknown']);
+  await waitFor('Which agents');
+  assert.match(screen(), /Codex \(detected\)/);
+  assert.match(screen(), /OpenCode 2.x \(detected\)/);
+  assert.match(screen(), /Antigravity CLI \(detected\)/);
+  assert.doesNotMatch(screen(), /Claude Code \(detected\)|Claude Code and Codex|OpenCode and Antigravity|All detected agents/);
+  input.write('\r');
+  assert.equal(await result, 'codex,opencode,antigravity');
+});
+
+test('no detection requires an explicit selection and empty submission can be corrected', async t => {
+  const { prompts, input, waitFor } = terminal(t);
+  const result = prompts.agents([]);
+  await waitFor('Which agents'); input.write('\r');
+  await waitFor('Select at least one agent.');
+  input.write('\x1b[B'); input.write(' '); input.write('\r');
   assert.equal(await result, 'codex');
+});
+
+test('all four detected agents can be accepted without combination presets', async t => {
+  const { prompts, input, waitFor, screen } = terminal(t);
+  const result = prompts.agents(['claude-code', 'codex', 'opencode', 'antigravity']);
+  await waitFor('Which agents');
+  assert.doesNotMatch(screen(), /All detected agents|Claude Code and Codex|OpenCode and Antigravity/);
+  input.write('\r');
+  assert.equal(await result, 'claude-code,codex,opencode,antigravity');
+});
+
+test('deselecting every detected agent requires a new selection', async t => {
+  const { prompts, input, waitFor } = terminal(t);
+  const result = prompts.agents(['claude-code']);
+  await waitFor('Which agents'); input.write(' '); input.write('\r');
+  await waitFor('Select at least one agent.');
+  input.write('\x1b[A'); // Up wraps to Antigravity.
+  input.write(' '); input.write('\r');
+  assert.equal(await result, 'antigravity');
 });
 
 test('Workspace choices preserve identity and support Down, Up, and Enter', async t => {
