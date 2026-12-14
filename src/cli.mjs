@@ -28,6 +28,7 @@ Setup:
   mmx setup --local --agent codex --yes     local Brain without Cloud login
   mmx setup --json                         return detailed setup results as JSON
   mmx setup -agent                        resumable Agent setup (alias: --non-interactive --json)
+  mmx setup -agent --agent codex,opencode   multiple hosts, only if explicitly requested
   mmx login --non-interactive --json       start/reuse background browser authorization
   mmx login --status check --non-interactive --json  inspect background authorization
   mmx update [--check] [--yes] [--json]     upgrade and refresh all recorded managed projects
@@ -100,7 +101,8 @@ projects need the refresh command from their own directory. Partial failures are
 reported per project; package installation alone does not prove integrations work.
 Login, Brain bindings and Brain data are preserved. No setup or clean is needed.
 Migrated hooks keep working after external npm/pnpm/mise upgrades using the last provisioned runtime.
-Run the offline refresh below to synchronize it. Legacy launchers need this one-time migration.
+A refresh is optional for continued operation after migration; use it to synchronize
+new integration code. Legacy launchers need this one-time migration.
 
 First migration from legacy releases (use the new runtime-capable release):
   npx --yes --package=@mindmux/cli@latest mmx update --refresh-integrations --json
@@ -110,13 +112,16 @@ An isolated migration failure leaves the original package available. See docs/ru
 Subsequent manual upgrades (use the original installer):
   npm install -g @mindmux/cli@latest
   # Or: pnpm add -g @mindmux/cli@latest
+  # Optional: load newer integration code; the previous runtime keeps working.
   mmx update --refresh-integrations
 
 Globally managed mise installations use mise's eligible release and policies; project
 version requests are never changed. Source or unverified installations receive manual
 upgrade guidance, but owned integrations are still refreshed using this running CLI.
-After an external mise upgrade, run mmx update --refresh-integrations as well.
-If legacy hooks already fail, run that command from a runnable new CLI. Preserved
+External npm/pnpm/mise upgrades do not require mmx update to keep migrated hooks working.
+For stale hook/MCP paths, prefer mmx update (agents: --yes --json), even when current.
+Use mmx update --refresh-integrations for offline recovery or synchronization.
+If legacy hooks already fail, invoke a runnable new CLI. Preserved
 installation records permit path-only repairs, including manually edited version paths.
 Do not install a second global copy or delete ownership records to bypass a conflict.
 Do not use sudo automatically or replace a source checkout with a registry package.

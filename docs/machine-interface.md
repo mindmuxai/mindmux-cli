@@ -19,6 +19,12 @@ For Page updates, `changeKind` defaults to `substantive`, which requires `summar
 
 `mmx --skill` remains the portable prose guide. It teaches the workflow; schema discovery supplies exact parameters for the installed version. User-only automatic-memory controls are deliberately omitted from Agent discovery, the Skill and MCP tools.
 
+## Agent-assisted host selection
+
+`mmx setup -agent` retains the `select_agent` step when `--agent` is omitted. Its additive `selectionMode: "multiple"` and `minSelections: 1` fields allow native multi-select UI where permitted, with conversation as fallback. Each choice has a stable `id` and a display `name`. Return selected IDs through comma-separated `--agent`, for example `codex,opencode`; labels are not command arguments. Use the current host by default and include other hosts only at the user's request. This response does not preselect installed agents. Workspace and Project selectors remain single-select, and Project creation still requires explicit consent.
+
+`-agent` is the setup shortcut. Requested upgrades/recovery use `mmx update --yes --json`; read the portable guide with `mmx --skill` alone, not combined with `-agent` or `--json`.
+
 ## JSON errors
 
 Add `--json` for structured command errors. `--non-interactive` and its exact `-agent` alias imply JSON. Success payloads remain compatible with earlier versions; they are not wrapped in a new envelope.

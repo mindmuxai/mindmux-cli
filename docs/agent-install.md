@@ -11,7 +11,7 @@ Once `mmx` is installed, `mmx --skill` prints its portable operating guide, incl
 1. Identify the intended project directory and current host agent (`codex`, `claude-code`, `opencode`, or `antigravity`). If unclear, ask. Do not configure the user's home directory or unrelated hosts.
 2. Check Node.js >=22 and macOS/Linux. Native Windows shells are not supported.
 3. Check `command -v mmx` and `mmx --version`. Respect an existing installation's manager and source. Do not replace a source checkout or install a second global copy automatically.
-4. For a new installation, use `npm install -g @mindmux/cli@latest` or `pnpm add -g @mindmux/cli@latest`. Do not install a project dependency or use a temporary `npx` installation: generated launchers need a persistent executable path. Do not use `sudo` automatically. Resolve missing global bin/PATH configuration before continuing.
+4. For a new installation, use `npm install -g @mindmux/cli@latest` or `pnpm add -g @mindmux/cli@latest`. Install a persistent management CLI so later doctor, upgrade and recovery commands remain available. Do not substitute a project dependency or temporary `npx` command for normal installation; the explicit one-time migration procedure below is separate. Do not use `sudo` automatically. Resolve missing global bin/PATH configuration before continuing.
 5. An older installation without the protocol below needs an upgrade through its existing package manager. Newer installations can use `mmx update`.
 
 ## Upgrade an existing installation
@@ -25,7 +25,11 @@ mmx update --yes --json
 
 Use `--yes --json` for agent-driven upgrades; `-agent` is a setup shortcut, not an update shortcut. Inspect `status`, `warnings` and per-project refresh results. An updated package with failed integration refresh is partial completion. Already-current releases still refresh recorded integrations. Do not run `clean` or switch Brain bindings as an upgrade step.
 
-After successful pre-migration, for a version without `update`, use its original installer (`npm install -g @mindmux/cli@latest` or `pnpm add -g @mindmux/cli@latest`), then run `mmx update --refresh-integrations`. For mise or source installations, retain that installation workflow and run the same refresh afterwards. Never install a second global copy to bypass installer detection or use `sudo` automatically.
+After successful pre-migration, for a version without `update`, use its original installer (`npm install -g @mindmux/cli@latest` or `pnpm add -g @mindmux/cli@latest`). Verified global mise installations can use `mmx update` while respecting mise version requests and safety policies. Project-pinned or unverified installations and source checkouts receive manual guidance; retain their original installation workflow and never change version pins without the user's request. Never install a second global copy to bypass installer detection or use `sudo` automatically.
+
+For already broken legacy paths, invoke a runnable updated CLI and prefer `mmx update --yes --json` for recovery. Preserve the ownership records; no manual hook-path editing or `clean` is required. `mmx update --refresh-integrations --json` is the offline recovery/synchronization option.
+
+Once migrated, external npm/pnpm/mise upgrades do not require `mmx update` to keep hooks and MCP running: the previous verified runtime remains operational. Refreshing synchronizes newer integration code, rather than repairing every external upgrade. Inspect manual/partial results separately from a successful package install.
 
 Verify `mmx --version` and `mmx doctor --online`, report any remaining warnings, and ask the user to restart affected agents and review changed hook trust prompts. These checks do not prove the running host loaded the new tools or executed hooks.
 
@@ -38,11 +42,11 @@ mmx setup -agent --agent codex
 # Use the current host ID for Claude Code, OpenCode 2.x, or Antigravity CLI.
 ```
 
-`-agent` is shorthand for `--non-interactive --json` and never opens a terminal menu. It is distinct from `--agent NAME`, which selects the host integration. Plain `mmx setup` retains its interactive wizard. The long form remains supported. Inspect `status` and `step` after every invocation. Input-required responses exit zero and always report `installed: false`; they are not success. Errors exit nonzero with `status: "error"`. Preserve the selected agent/server/project flags across retries. Pass IDs as separate, properly quoted process arguments; never build executable shell text from returned names or URLs.
+`-agent` is shorthand for `--non-interactive --json` and never opens a terminal menu. It is distinct from `--agent NAME`, which accepts comma-separated host IDs. For a user-requested combination, for example, pass `--agent codex,opencode`. Configure the current host by default; additional hosts require the user's request, and detection is not consent to configure every host. Plain `mmx setup` retains its interactive wizard. The long form remains supported. Inspect `status` and `step` after every invocation. Input-required responses exit zero and always report `installed: false`; they are not success. Errors exit nonzero with `status: "error"`. Preserve the selected agent/server/project flags across retries. Pass IDs as separate, properly quoted process arguments; never build executable shell text from returned names or URLs.
 
 | Response | Next action |
 | --- | --- |
-| `input_required / select_agent` | Identify the current host, or ask the user, then pass `--agent`. |
+| `input_required / select_agent` | Choices retain stable `id` values and have human-friendly `name` labels. `selectionMode: "multiple"` and `minSelections: 1` describe the selection. Use the current host by default; ask only when needed. Pass user-requested multiple IDs as comma-separated `--agent`; do not use labels as IDs. |
 | `input_required / authorize` | Inspect `authorization.status`. For `starting`, poll the same setup after a short delay. For `authorization_required`, show/open `authorizationUrl` and ask the user to approve in their browser; poll after approval. Never request tokens in chat. |
 | `input_required / select_workspace` | Multiple Workspaces are available. Present `choices` through the host choice tool when available, then rerun with the selected `--workspace-id`. With exactly one accessible Workspace, CLI skips this step and includes its ID/name in the Project response. Do not ask again. |
 | `input_required / select_project` | Present existing Projects first and the create option last, including its `suggestedName`. For an existing Project, rerun with its `--brain-id` and **omit `--workspace-id`**. Even one existing Project still needs a choice, because creating a different Project is valid. |
@@ -54,7 +58,7 @@ mmx setup -agent --agent codex
 
 ### Prefer native choices, keep conversation as fallback
 
-Read `interaction` in input-required responses. Prefer an actually available, permitted question tool: Claude Code's `AskUserQuestion`, or Codex's `request_user_input` / `request_user_input_async`. Tool names are hints, not a promise that a client exposes them. Follow the host's restrictions, especially for confirmations; never invent a tool call, switch into Plan mode, or edit global host configuration just to get a menu. CLI JSON cannot itself draw a native host dialog.
+Read `interaction` in input-required responses. Prefer an actually available, permitted question tool: Claude Code's `AskUserQuestion`, or Codex's `request_user_input` / `request_user_input_async`. Tool names are hints, not a promise that a client exposes them. Follow the host's restrictions, especially for confirmations; never invent a tool call, switch into Plan mode, or edit global host configuration just to get a menu. CLI JSON cannot itself draw a native host dialog. For multiple agents, use a permitted native multi-select tool only if it actually supports that operation; otherwise collect the desired host list conversationally. The terminal checkbox is for human-driven setup and is never opened by `-agent`. Do not automatically preselect all installed agents in the Agent workflow.
 
 Use the user's language for questions, descriptions and the create-option label; preserve Workspace/Project names exactly. Show the suggested new name after the create label, for example “新建项目：my-project”. A suggested name is not a confirmed target. Offer the suggested name and a way to enter another name, using the host's custom-answer support where available. Creation still requires the separate shared-Workspace confirmation.
 

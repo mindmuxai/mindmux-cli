@@ -140,10 +140,11 @@ mmx setup -agent --agent codex
 # Claude Code uses --agent claude-code.
 ```
 
-`-agent` aliases `--non-interactive --json`; `--agent NAME` selects the host. Preserve host/server/project flags across retries. Parse `status`, `step`, `choices`, `interaction` and `next`. `input_required` exits zero but does not mean setup succeeded.
+`-agent` aliases `--non-interactive --json` and is a setup shortcut, not an upgrade shortcut. `--agent NAME` accepts comma-separated host IDs, such as `codex,opencode`. Use the current host by default; configure additional hosts only when the user explicitly requests them. Installed/detected executables are not consent to configure every host. Preserve the complete host list and server/project flags across retries. Parse `status`, `step`, `choices`, `interaction` and `next`. `input_required` exits zero but does not mean setup succeeded.
 
 | Returned step | Continue with |
 | --- | --- |
+| Agent selection | `select_agent` supplies `selectionMode: "multiple"`, `minSelections: 1` and `{id, name}` choices. If a choice is needed, use a permitted native multi-select tool when available; otherwise ask through conversation. Pass the selected IDs as comma-separated `--agent`, never display names. Do not open a terminal checkbox or change host modes/settings to obtain a question tool. |
 | Authorization | Show/open the URL once; approval happens in the browser, never by sending tokens in chat. Respect `pollAfterMs` and rerun the same setup command. Explicitly retry failed/expired authorization rather than looping forever. |
 | Workspace/Project choice | Prefer an available permitted host question tool; otherwise ask conversationally. Keep all choices accessible and map selection to the exact ID. One Workspace is automatic; even one existing Project still needs a choice. With no Projects, ask for a name using the editable directory-name suggestion. |
 | Existing Project selected | Retry with `--brain-id ID`, omitting `--workspace-id`. |
@@ -153,7 +154,11 @@ mmx setup -agent --agent codex
 
 For a first migration from legacy releases such as 0.1.11, use an isolated runtime-capable release before replacing the global package: `npx --yes --package=@mindmux/cli@latest mmx update --refresh-integrations --json`. Confirm `runtimeReady: true`, no warnings and the intended per-project results; on failure, keep the original package and resolve the error. Repeat in unrecorded projects. The legacy package itself cannot perform this migration.
 
-After migration, for requested upgrades, inspect `mmx update --help`, run `mmx update --check --json`, then `mmx update --yes --json`. Keep the original installation manager and inspect every project's refresh result. Manual npm/pnpm upgrades need `mmx update --refresh-integrations`. Do not replace source installations or add a second global copy to bypass an error. Restart affected agents. `clean` is a local reset, not an upgrade: it removes local integration/binding/data and, by default, CLI login; Cloud data remains.
+For requested upgrades or recovery of stale hook/MCP launcher paths, inspect `mmx update --help`. Use `mmx update --check --json` to inspect eligible updates and **`mmx update --yes --json`** to upgrade or recover; already-current installs still refresh owned integrations. Verified global mise installations are supported with their version requests and safety policies; do not change pins or switch managers to force an update. Inspect status, warnings and every project's refresh result. A `manual` result requires the original installer for the package update; its integration refresh can still have succeeded. Do not replace source checkouts or add a second global copy to bypass an error. Authentication, permission and network failures require their corresponding diagnosis, not an automatic upgrade.
+
+After migration, external npm/pnpm/mise upgrades remain supported: the previous verified runtime continues working without a refresh. Synchronization is optional for continued operation; to activate newer integration code, use the recommended update command above or `mmx update --refresh-integrations --json` offline. For already broken legacy paths, invoke a runnable updated CLI and prefer `mmx update --yes --json` for recovery; preserve ownership records. Restart affected agents to load the refreshed runtime and review trust prompts. Never use `clean` as an upgrade/recovery step: it resets local integration/binding/data and, by default, login.
+
+Read this guide with `mmx --skill` by itself (optional `--project PATH`), without `-agent` or `--json`. It prints Markdown and does not install a host Skill.
 
 ## Requested uninstall
 

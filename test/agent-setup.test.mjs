@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, rmSync, existsSync, readFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, rmSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -50,8 +50,10 @@ test('agent setup returns choices, preserves an unbound project and never opens 
   f.authenticate();
   const workspaces = await setup(f.root, f.flags, f.dependencies);
   assert.equal(workspaces.step, 'select_workspace'); assert.equal(workspaces.choices[0].id, 'workspace');
+  assert.equal(workspaces.selectionMode, undefined);
   const projects = await setup(f.root, { ...f.flags, 'workspace-id': 'workspace' }, f.dependencies);
   assert.equal(projects.step, 'select_project'); assert.equal(projects.choices[0].brainId, 'existing');
+  assert.equal(projects.selectionMode, undefined);
   assert.equal(binding(f.root).kind, 'unbound');
   assert.equal(existsSync(join(f.root, '.mcp.json')), false);
   assert.equal(existsSync(join(f.root, '.mindmux/cli/setup.lock')), false);
@@ -59,6 +61,27 @@ test('agent setup returns choices, preserves an unbound project and never opens 
   assert.equal(ready.status, 'ready'); assert.equal(ready.binding.brainId, 'existing');
   assert.equal(ready.restartRequired, true); assert.equal(ready.trustRequired, true);
   assert.equal(JSON.stringify(ready).includes('fixture-secret'), false);
+});
+
+test('agent selection advertises multiple IDs without choosing hosts or changing the binding', async t => {
+  const f = fixture(t);
+  const state = await setup(f.root, { ...f.flags, agent: undefined }, f.dependencies);
+  assert.equal(state.status, 'input_required');
+  assert.equal(state.step, 'select_agent');
+  assert.equal(state.installed, false);
+  assert.equal(state.selectionMode, 'multiple');
+  assert.equal(state.minSelections, 1);
+  assert.deepEqual(state.choices, [
+    { id: 'claude-code', name: 'Claude Code' }, { id: 'codex', name: 'Codex' },
+    { id: 'opencode', name: 'OpenCode 2.x' }, { id: 'antigravity', name: 'Antigravity CLI' },
+  ]);
+  assert.match(state.next, /comma-separated/);
+  assert.match(state.next, /explicitly requested/);
+  assert.equal(state.choices.some(choice => choice.checked || choice.selected), false);
+  assert.equal(binding(f.root).kind, 'unbound');
+  assert.equal(f.calls.length, 0);
+  assert.equal(existsSync(join(f.root, '.mindmux/cli/setup.json')), false);
+  assert.equal(existsSync(join(f.root, '.mindmux/cli/setup.lock')), false);
 });
 
 test('agent creation requires separate consent; retries reuse created project and rollback failed setup', async t => {
@@ -109,6 +132,25 @@ test('dead authorization worker and expired session are reported as failed', t =
   assert.equal(loginSession(server).status, 'failed');
 });
 
+test('-agent installs an explicitly requested cross-host list without a terminal and rejects unknown IDs', async t => {
+  const f = fixture(t), codexHome = join(f.dir, 'codex');
+  mkdirSync(codexHome);
+  writeFileSync(join(codexHome, 'config.toml'), '[features]\nhooks = true\n');
+  const options = { env: { ...process.env, MINDMUX_HOME: f.home, CODEX_HOME: codexHome }, timeout: 45000 };
+  const base = [bin, '--project', f.root, 'setup', '-agent', '--local', '--agent'];
+  const result = JSON.parse((await run(process.execPath, [...base, 'codex,opencode,codex'], options)).stdout);
+  assert.equal(result.status, 'ready'); assert.equal(result.installed, true);
+  assert.deepEqual(result.agents, ['codex', 'opencode']);
+  assert.equal(result.mcp.connected, true); assert.equal(result.mcp.recall, true);
+  const manifest = join(f.root, '.mindmux/cli/setup.json');
+  const before = readFileSync(manifest, 'utf8');
+  assert.deepEqual(Object.keys(JSON.parse(before).agents), ['codex', 'opencode']);
+  assert.equal(existsSync(join(f.root, '.claude/settings.local.json')), false);
+  const invalid = await run(process.execPath, [...base, 'codex,invalid'], options).catch(error => error);
+  assert.equal(invalid.code, 1); assert.equal(JSON.parse(invalid.stdout).status, 'error');
+  assert.equal(readFileSync(manifest, 'utf8'), before);
+});
+
 test('one Workspace is selected automatically, but even one Project still needs a choice', async t => {
   const f = fixture(t, { workspaces: [{ id: 'only', name: 'Only Workspace' }] }); f.authenticate();
   const state = await setup(f.root, f.flags, f.dependencies);
@@ -154,6 +196,8 @@ test('-agent selects machine mode without changing --agent or normal setup', asy
   const long = JSON.parse((await run(process.execPath, [...base, '--non-interactive', '--json'], options)).stdout);
   assert.deepEqual(short, long);
   assert.equal(short.step, 'select_agent');
+  assert.equal(short.selectionMode, 'multiple');
+  assert.equal(short.minSelections, 1);
   assert.equal(short.installed, false);
   for (const suffix of [['-agent', '--agent', 'invalid'], ['-agent', '--unknown-option']]) {
     const failed = await run(process.execPath, [...base, ...suffix], options).catch(error => error);
