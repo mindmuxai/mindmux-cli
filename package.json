@@ -1,6 +1,6 @@
 {
   "name": "@mindmux/cli",
-  "version": "0.1.16",
+  "version": "0.1.17",
   "description": "Brain operations and lifecycle integrations for coding agents",
   "type": "module",
   "bin": {
