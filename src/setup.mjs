@@ -25,6 +25,7 @@ const legacyAgents = ['claude-code', 'codex'];
 const supported = [...legacyAgents, ...MODERN_AGENTS];
 const managedAgents = [...AGENTS, ...MODERN_AGENTS];
 const executable = { 'claude-code': 'claude', codex: 'codex', opencode: 'opencode', antigravity: 'agy' };
+const agentNames = { 'claude-code': 'Claude Code', codex: 'Codex', opencode: 'OpenCode 2.x', antigravity: 'Antigravity CLI' };
 const legacyHookPaths = (root, agent) => legacyAgents.includes(agent) ? [
   join(root, agent === 'codex' ? '.codex/hooks.json' : '.claude/settings.json'),
   join(root, agent === 'codex' ? '.codex/hooks/brain-session-start' : '.claude/hooks/brain-session-start'),
@@ -173,7 +174,11 @@ export async function setup(root, flags = {}, dependencies = {}) {
   try {
     let agents = agentsFrom(flags.agent);
     if (!agents.length) {
-      if (machine) return inputRequired('select_agent', { choices: supported.map(id => ({ id, name: id })), next: 'Rerun setup with --agent using the current host agent; do not configure unrelated hosts.' });
+      if (machine) return inputRequired('select_agent', {
+        selectionMode: 'multiple', minSelections: 1,
+        choices: supported.map(id => ({ id, name: agentNames[id] || id })),
+        next: 'Use the current host by default; include additional hosts only when explicitly requested by the user. Rerun setup with --agent as comma-separated choice IDs. Do not infer consent from detected installations.',
+      });
       if (!interactive) throw new Error(`Specify --agent (${supported.join(', ')}) in a non-interactive terminal.`);
       const installed = supported.filter(name => { try { execFileSync('/usr/bin/which', [executable[name]], { stdio: 'ignore' }); return true; } catch { return false; } });
       agents = agentsFrom(await prompts.agents(installed));

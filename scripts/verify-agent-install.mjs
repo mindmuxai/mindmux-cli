@@ -29,6 +29,15 @@ const call = async args => {
   return value;
 };
 try {
+  const selection = await call(['setup', '-agent']);
+  assert.equal(selection.step, 'select_agent');
+  assert.equal(selection.installed, false);
+  assert.equal(selection.selectionMode, 'multiple'); assert.equal(selection.minSelections, 1);
+  assert.deepEqual(selection.choices.map(choice => choice.id), ['claude-code', 'codex', 'opencode', 'antigravity']);
+  assert.equal(selection.choices[0].name, 'Claude Code');
+  assert.equal(fixture.registrations(), 0);
+  assert.equal(existsSync(join(root, '.mindmux/preferences.json')), false);
+  assert.equal(await run(bin, ['--skill']), readFileSync(join(source, 'skills/mindmux-cli/SKILL.md'), 'utf8'));
   const base = ['setup', '--agent', 'claude-code,codex', '-agent', '--server', fixture.serverUrl];
   let result = await call(base);
   for (let i = 0; !result.authorization?.authorizationUrl && i < 30; i++) {
@@ -77,7 +86,7 @@ try {
   assert.equal(fixture.calls.includes('create_project'), false);
   const report = { directory: dir, version: (await run(bin, ['--version'])).trim(), passed: true,
     simulated: ['user browser approval', 'Workspace and Project choices', 'local OAuth/MCP service'],
-    verified: ['packaged npm global installation', 'background OAuth across independent tool calls', 'single Workspace automatic selection and explicit Project choice', 'both host integrations', 'real stdio MCP recall', 'idempotent retry', 'online doctor', 'complete clean and fresh Agent setup with new OAuth'], states };
+    verified: ['packaged npm global installation', 'multi-agent selection metadata before authorization', 'bundled Skill matches the source guide', 'background OAuth across independent tool calls', 'single Workspace automatic selection and explicit Project choice', 'both host integrations', 'real stdio MCP recall', 'idempotent retry', 'online doctor', 'complete clean and fresh Agent setup with new OAuth'], states };
   writeFileSync(join(dir, 'report.json'), JSON.stringify(report, null, 2));
   console.log(JSON.stringify(report, null, 2));
 } finally { await fixture.close(); }
