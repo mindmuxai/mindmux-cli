@@ -39,6 +39,24 @@ test('release check uses semver, daily cache, forced refresh and rejects bad met
   assert.equal((await checkUpdate({ current: '0.1.2-dev.1', cachePath, force: true, fetcher: fetcher() })).available, true);
 });
 
+test('explicit npm checks allow 15 seconds while passive notifications stay short', async t => {
+  const cachePath = join(fixture(t).dir, 'cache');
+  const timeout = t.mock.method(AbortSignal, 'timeout');
+  await checkUpdate({ force: true, cachePath, fetcher: fetcher() });
+  await notifyUpdate({ argv: ['status'], stdin: { isTTY: true }, stderr: { isTTY: true }, env: {},
+    check: options => checkUpdate({ ...options, force: true, cachePath, fetcher: fetcher() }) });
+  assert.deepEqual(timeout.mock.calls.map(call => call.arguments[0]), [15_000, 800]);
+});
+
+test('Agent can safely retry a timed out registry check before installation', async t => {
+  const cachePath = join(fixture(t).dir, 'cache');
+  const slow = async () => { throw new DOMException('deadline', 'TimeoutError'); };
+  await assert.rejects(checkUpdate({ cachePath, timeout: 50, fetcher: slow }), {
+    code: 'UPDATE_CHECK_TIMEOUT', retryable: true, outcome: 'not-started', message: /50 ms/,
+  });
+  assert.equal((await checkUpdate({ force: true, cachePath, fetcher: fetcher() })).latest, '0.1.2');
+});
+
 test('failed passive checks are cached and corrupt/unwritable caches do not block checks', async t => {
   const f = fixture(t), cachePath = join(f.dir, 'cache.json');
   let calls = 0;
