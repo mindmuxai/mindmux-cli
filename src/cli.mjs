@@ -23,6 +23,11 @@ Setup:
   mmx schema [COMMAND...]                  inspect command metadata as JSON (offline)
   mmx pause | resume                       manually pause/resume automatic memory in this project
   mmx --skill                              print the self-contained Agent Skill (Markdown; read-only)
+  mmx skill guide [TOPIC]                 recall, write, review, recovery, setup or uninstall
+  mmx skill status [--json]               inspect user and project discovery files
+  mmx skill install|update|uninstall --agent NAME [--scope user|project]
+    Skill agents: codex, opencode, antigravity, cursor (shared), claude-code
+  mmx setup --with-skill --agent NAME     also install the user Skill for the selected host
   mmx setup [--agent NAME[,NAME]]           login, choose Brain, install agent integration
     Setup agents: claude-code, codex, opencode (2.x), antigravity
   mmx setup --local --agent codex --yes     local Brain without Cloud login
@@ -167,6 +172,14 @@ export async function main(argv = process.argv.slice(2)) {
     process.stdout.write(readSkill());
     return;
   }
+  if (flags.scope !== undefined && pos[0] !== 'skill') throw usageError('--scope is for mmx skill commands.');
+  if (flags['with-skill'] && pos[0] !== 'setup') throw usageError('--with-skill is for mmx setup.');
+  if (pos[0] === 'skill' && pos[1] === 'guide' && !flags.help) {
+    if (pos.length > 3 || Object.keys(flags).some(key => key !== 'project')) throw usageError('Run mmx skill guide [TOPIC] for Markdown.');
+    const { readGuide } = await import('./skill.mjs');
+    process.stdout.write(readGuide(pos[2]));
+    return;
+  }
   if (flags['non-interactive']) flags.json = true;
   if (pos[0] === 'schema' && !flags.help) {
     if (Object.keys(flags).some(key => !['json', 'project', 'non-interactive'].includes(key))) throw usageError('Run mmx schema [COMMAND...] [--json].');
@@ -186,7 +199,8 @@ Brain data, bindings, login, runtime receipts and backups are retained. Cloud da
 For optional data/login deletion, use the separate documented cleanup steps.
 Each worktree needs cleanup. --keep-cli still covers all recorded projects;
 use mmx remove for setup-managed connections in only the intended project.
-Discovery covers this project and setup projects recorded in this CLI home only.
+Project discovery covers this project and setup projects recorded in this CLI home.
+Full uninstall includes standalone user and project Skills in this home. --keep-cli keeps Skills.
 Run --keep-cli in unrecorded connect-only projects first. Stop active agents.
 Conflicts block package removal. Migrated independent MCP entries are restored.
 Other installers need manual package removal after cleanup. A manual/blocked/package-failed
@@ -222,6 +236,14 @@ For optional local data/login deletion and manual recovery, see docs/uninstall.m
     if (flags.json) output(result); else console.log(formatUninstall(result));
     if (['blocked', 'manual', 'package-failed'].includes(result.status)) process.exitCode = 1;
     return result;
+  }
+  if (command === 'skill') {
+    if (rest.length) throw usageError('Unexpected Skill argument.');
+    const { manageSkill } = await import('./skill-install.mjs');
+    const result = manageSkill(root, action, flags);
+    if (flags.json) output(result);
+    else for (const item of result.skills || [result]) console.log([item.agents?.join(',') || item.agent, item.scope, item.state, item.path, item.error].filter(Boolean).join('  '));
+    return;
   }
   if (command === 'update') {
     if (action || rest.length) throw usageError('Run mmx update [--check] [--yes] [--json] [--manager npm|pnpm|mise].');
@@ -267,6 +289,10 @@ For optional local data/login deletion and manual recovery, see docs/uninstall.m
   if (command === 'setup' || command === 'remove' || command === 'switch') {
     const { setup, removeSetup, switchBrain } = await import('./setup.mjs');
     const result = await (command === 'switch' ? switchBrain(root, flags) : command === 'setup' ? setup(root, flags) : removeSetup(root, flags));
+    if (result.skillErrors?.length) {
+      process.exitCode = 1;
+      if (!flags.json) for (const message of result.skillErrors) console.error(message);
+    }
     if (result.status === 'error') {
       Object.assign(result, { ...errorResult(new Error(result.error)), ...result });
       process.exitCode = 1;
@@ -277,7 +303,8 @@ For optional local data/login deletion and manual recovery, see docs/uninstall.m
       const agents = result.agents.map(agent => ({ 'claude-code': 'Claude Code', codex: 'Codex', opencode: 'OpenCode', antigravity: 'Antigravity CLI' })[agent] || agent).join(' and ');
       const project = result.binding.kind === 'cloud' ? result.binding.name : basename(result.project);
       const codexNote = result.agents.includes('codex') ? '\nIn Codex, trust this project and review the new or changed hooks with /hooks.' : '';
-      console.log(`\n✓ MindMux is ready.\n\nProject: ${project}\nConfigured for: ${agents}\n\nRestart ${agents} in this project and approve any trust prompts to get started.${codexNote}`);
+      const readiness = result.skillErrors?.length ? 'Project configured. Skill installation incomplete. Run mmx skill status --json.' : '✓ MindMux is ready.';
+      console.log(`\n${readiness}\n\nProject: ${project}\nConfigured for: ${agents}\n\nRestart ${agents} in this project and approve any trust prompts to get started.${codexNote}`);
     }
     return;
   }

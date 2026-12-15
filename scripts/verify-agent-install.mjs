@@ -37,7 +37,7 @@ try {
   assert.equal(selection.choices[0].name, 'Claude Code');
   assert.equal(fixture.registrations(), 0);
   assert.equal(existsSync(join(root, '.mindmux/preferences.json')), false);
-  assert.equal(await run(bin, ['--skill']), readFileSync(join(source, 'skills/mindmux-cli/SKILL.md'), 'utf8'));
+  assert.equal(await run(bin, ['--skill']), readFileSync(join(source, 'docs/agent/guide.md'), 'utf8'));
   const base = ['setup', '--agent', 'claude-code,codex', '-agent', '--server', fixture.serverUrl];
   let result = await call(base);
   for (let i = 0; !result.authorization?.authorizationUrl && i < 30; i++) {

@@ -24,7 +24,7 @@ export function truncateBytes(text, maxBytes = 8192) {
   for (const char of text) { const n = Buffer.byteLength(char); if (bytes + n > limit) break; result += char; bytes += n; }
   return result + notice;
 }
-export async function recall(brain, prompt = '', { includePolicy = true, maxBytes = 8192 } = {}) {
+export async function recall(brain, prompt = '', { includePolicy = true, maxBytes = 8192, showCoverage = false } = {}) {
   const warnings = [];
   const terms = keywords(prompt);
   const index = await indexSnapshot(brain);
@@ -56,6 +56,10 @@ export async function recall(brain, prompt = '', { includePolicy = true, maxByte
   const remaining = () => maxBytes - bytes(sections.join('\n\n')) - 2;
   const indexHeader = `Active Brain index (${pages.length} pages; source: ${index.source || 'cloud-index'}):\nUse brain read <id> for relevant pages; run brain index for the complete directory.\n`;
   const pageIds = [], rootSlugs = [];
+  const coverage = 'Selected bodies: ';
+  const coverageIndex = sections.length;
+  if (showCoverage) sections.push(coverage + 'budget-limited');
+  let limited = false;
   // Reserve navigation space, then fairly divide the rest among exact matches.
   // No final blind truncation: selected bodies cannot be displaced by filler rows.
   const directoryReserve = bytes(indexHeader) + 350;
@@ -63,7 +67,9 @@ export async function recall(brain, prompt = '', { includePolicy = true, maxByte
   for (const doc of docs) {
     const heading = `Page [[${doc.id}]] (${String(doc.title).slice(0, 100)}; version ${doc.version}):\n`;
     if (bytes(heading) + 100 > perDoc) continue;
-    sections.push(heading + truncateBytes(doc.body, Math.min(1400, perDoc - bytes(heading))));
+    const budget = Math.min(1400, perDoc - bytes(heading));
+    limited ||= bytes(doc.body) > budget;
+    sections.push(heading + truncateBytes(doc.body, budget));
     pageIds.push(doc.id);
   }
   const indexBudget = Math.min(3500, remaining() - bytes(indexHeader));
@@ -72,8 +78,11 @@ export async function recall(brain, prompt = '', { includePolicy = true, maxByte
     const heading = `Root ${doc.id}:\n`;
     const budget = Math.min(700, remaining() - bytes(heading));
     if (budget < 120) continue;
+    limited ||= bytes(doc.body) > budget;
     sections.push(heading + truncateBytes(doc.body, budget)); rootSlugs.push(doc.id);
   }
+  if (showCoverage && !limited && docs.length === pageIds.length && rootDocs.length === rootSlugs.length)
+    sections[coverageIndex] = coverage + (warnings.length ? 'partial' : docs.length || rootDocs.length ? 'included' : 'none');
   return { context: sections.join('\n\n'), indexSource: index.source || 'cloud-index', pageIds,
     retrievedPageIds: docs.map(doc => doc.id), rootSlugs, count: pages.length, ...(warnings.length ? { partial: true, warnings } : {}) };
 }

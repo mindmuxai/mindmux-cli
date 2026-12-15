@@ -1,3 +1,4 @@
+import { lockSkills, maintainSkill, recordedSkills } from './skill-install.mjs';
 import { acquireProjectLock, recoverPendingProject } from './project-lock.mjs';
 import { acquireProcessLock } from './process-lock.mjs';
 import { existsSync, mkdirSync, rmSync, lstatSync, rmdirSync } from 'node:fs';
@@ -10,7 +11,7 @@ import { detectInstallation, runCommand } from './update.mjs';
 import { createSetupPrompts } from './prompts.mjs';
 import { usageError } from './errors.mjs';
 
-const SCOPE_NOTE = 'Discovery covers this project and setup projects recorded in this CLI home, not the whole filesystem. Run uninstall --keep-cli in any unrecorded connect-only projects before removing the package.';
+const SCOPE_NOTE = 'Discovery covers this project and setup projects recorded in this CLI home, not the whole filesystem. Full uninstall also removes all recorded user and project Skills in this CLI home, including standalone installs. --keep-cli preserves Skills. Run uninstall --keep-cli in any unrecorded connect-only projects before removing the package.';
 const PRESERVED = 'Brain data, bindings, CLI login, runtime receipts, the shared integration runtime, recovery backups and Cloud data are kept.';
 const NEXT = 'Restart affected agents/MCP services and check their hook/MCP lists. See docs/uninstall.md for optional data/login cleanup and manual installation removal.';
 const sameInstallation = (a, b) => a.kind === 'global' && b.kind === 'global' && a.manager === b.manager && a.path === b.path && a.globalRoot === b.globalRoot;
@@ -47,6 +48,13 @@ export async function uninstall(root, flags = {}, dependencies = {}) {
   const report = { status: 'preview', packageRemoved: false, installation, projects,
     skipped: discovered.skipped || [], warnings: discovered.warnings || [],
     scope: SCOPE_NOTE, preserved: PRESERVED, next: NEXT };
+  // --keep-cli is also used to remove connections in individual unrecorded projects.
+  if (!flags['keep-cli']) {
+    try {
+      report.skills = recordedSkills(home);
+      for (const skill of report.skills) if (['modified', 'newer'].includes(skill.state)) report.warnings.push('Preserving ' + skill.state + ' Skill: ' + skill.path);
+    } catch (error) { report.warnings.push(error.message); }
+  }
   if (projects.some(project => project.error) || report.warnings.length) return { ...report, status: 'blocked' };
   if (flags['dry-run']) return report;
   if (!flags.yes) {
@@ -57,6 +65,7 @@ export async function uninstall(root, flags = {}, dependencies = {}) {
     const confirmed = await (dependencies.prompts || createSetupPrompts()).confirm([
       `Remove MindMux integrations from ${paths.length} recorded project(s)?`,
       ...paths.slice(0, 5), ...(paths.length > 5 ? [`… and ${paths.length - 5} more (use --dry-run --json for all paths).`] : []),
+      ...(report.skills || []).map(item => (item.state === 'detached' ? 'Forget stale Skill registration: ' : 'Remove managed Skill: ') + item.path),
       packageStep, PRESERVED, SCOPE_NOTE,
       'Stop active agents first. Migrated MCP entries will be restored, not deleted.',
     ].join('\n'));
@@ -78,6 +87,9 @@ export async function uninstall(root, flags = {}, dependencies = {}) {
   process.once('exit', release); process.on('SIGINT', interrupt); process.on('SIGTERM', terminate);
   try {
     if (JSON.stringify(discover()) !== JSON.stringify(discovered)) throw new Error('Recorded project list changed during confirmation. Run uninstall again.');
+    if (report.skills) locks.push(lockSkills(home));
+    if (report.skills && JSON.stringify(recordedSkills(home)) !== JSON.stringify(report.skills))
+      throw new Error('Skill configuration changed during confirmation. Run uninstall again.');
     // Lock every inspected project, including currently unconfigured ones.
     for (const project of projects) {
       const runtime = join(project.project, '.mindmux/cli'); guardPath(project.project, runtime);
@@ -103,6 +115,10 @@ export async function uninstall(root, flags = {}, dependencies = {}) {
     report.projects = results;
     if (results.some(project => project.status === 'failed')) return { ...report, status: 'blocked' };
     if (flags['keep-cli']) return { ...report, status: 'integrations-removed' };
+    for (const item of report.skills) {
+      try { const result = maintainSkill(item, 'uninstall', home, true); item.state = result.state === 'forgotten' ? 'forgotten' : 'removed'; }
+      catch (error) { return { ...report, status: 'blocked', warnings: [error.message] }; }
+    }
     if (installation.kind !== 'global') return { ...report, status: 'manual', next: `Integrations removed. Use your original installer to remove this ${installation.kind} installation; do not install a second copy. ${NEXT}` };
     const cleaned = projects.map(project => inspect(project.project));
     if (cleaned.some(project => project.agents.length)) return { ...report, status: 'blocked', warnings: ['Project integrations reappeared after cleanup. Package was not removed.'] };
@@ -132,6 +148,7 @@ export async function uninstall(root, flags = {}, dependencies = {}) {
 export function formatUninstall(result) {
   if (result.status === 'cancelled') return 'Uninstall cancelled. No changes were made.';
   const lines = [result.status === 'preview' ? 'MindMux uninstall preview (no changes made).' : result.status === 'uninstalled' ? '✓ MindMux CLI uninstalled.' : result.status === 'integrations-removed' ? '✓ MindMux integrations removed. CLI kept.' : result.status === 'manual' ? 'MindMux integrations removed. Manual package removal required.' : 'MindMux uninstall incomplete. Inspect the issues below; package removal was not confirmed.'];
+  for (const item of result.skills || []) lines.push('• Managed Skill (' + item.state + '): ' + item.path);
   const groups = new Map();
   for (const project of result.projects) {
     const label = project.error ? `Failed: ${project.error}` : project.status || (project.agents.length ? 'Planned cleanup' : 'No managed integrations');

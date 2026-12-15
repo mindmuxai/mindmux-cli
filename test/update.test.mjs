@@ -405,7 +405,7 @@ test('legacy connections migrate under lock before the installer can delete thei
     projects: () => ({ projects: [f.root], warnings: [], skipped: [] }),
     refresh: async (_root, options) => {
       assert.equal(existsSync(join(f.home, 'update.lock')), true);
-      assert.deepEqual(calls, []); assert.deepEqual(options.plan.projects, [f.root]); migrated = true;
+      assert.deepEqual(calls, []); assert.deepEqual(options.plan.projects, [f.root]); assert.equal(options.skipSkills, true); migrated = true;
       return { refreshed: true, projects: [{ project: f.root, refreshed: true }], warnings: [] };
     },
     run: async (...args) => { assert.equal(migrated, true); return deps.run(...args); },

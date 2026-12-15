@@ -39,3 +39,5 @@ node scripts/verify-update.mjs npm      # one installer
 ```
 
 This opt-in network test installs the published 0.1.11 legacy CLI, packs the current source as synthetic candidate versions, and exercises the legacy updater using real global installs in temporary prefixes. It verifies that a failed isolated first candidate preserves legacy entrypoints, forwards the published updater’s real 30-second refresh timeout, and migrates six projects, including a real Git worktree, deletes retired CLI/Node paths, upgrades externally without refresh, removes the external package, and verifies hooks/MCP with an empty PATH before an offline runtime resync. It preserves reports under the printed temporary directory. It never uninstalls the user's CLI, changes host trust or writes Cloud Brain data. Synthetic version numbers are test labels, not published releases.
+
+The upgrade regression also checks that migration leaves discovery opt-in, that runtime guides work without PATH, and that an explicitly installed project Skill recovers a missing reference on refresh. See [Skill lifecycle](skills.md).

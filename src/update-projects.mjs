@@ -1,3 +1,4 @@
+import { refreshSkills } from './skill-install.mjs';
 import { ensureRuntime, inspectRuntime } from './runtime.mjs';
 import { createHash } from 'node:crypto';
 import { existsSync, lstatSync, readdirSync, realpathSync } from 'node:fs';
@@ -84,5 +85,6 @@ export async function refreshUpdateProjects(root, options = {}, dependencies = {
   const finalRuntime = inspectRuntime();
   runtimeRefreshed ||= finalRuntime.ready && (!initialRuntime.ready || finalRuntime.contentId !== initialRuntime.contentId);
   runtimeVersion = finalRuntime.version;
-  return { runtimeReady: finalRuntime.ready, refreshed: projects.some(project => project.refreshed), projects, skipped: plan.skipped || [], warnings, ...(runtimeRefreshed ? { runtimeRefreshed, runtimeVersion } : {}) };
+  const skills = options.skipSkills ? [] : refreshSkills(options.home || homeDir(), options.allProjects ? undefined : root, warnings);
+  return { ...(skills.length ? { skills } : {}), runtimeReady: finalRuntime.ready, refreshed: projects.some(project => project.refreshed), projects, skipped: plan.skipped || [], warnings, ...(runtimeRefreshed ? { runtimeRefreshed, runtimeVersion } : {}) };
 }

@@ -177,7 +177,7 @@ export async function update(root, flags = {}, dependencies = {}) {
       if (hasLegacyConnections(plan, dependencies.home || homeDir())) {
         // Save the currently runnable CLI and Node before its installer can
         // remove either. Only recorded connections enter the ownership checks.
-        premigration = await (dependencies.refresh || refreshUpdateProjects)(root, { allProjects: true, home: dependencies.home || homeDir(), plan });
+        premigration = await (dependencies.refresh || refreshUpdateProjects)(root, { allProjects: true, home: dependencies.home || homeDir(), plan, skipSkills: true });
       }
     } catch (error) {
       premigration = { refreshed: false, projects: [], warnings: [`Legacy integration preparation failed: ${error.message}`] };
@@ -260,6 +260,7 @@ export function formatRefresh(report) {
   const missing = (refresh.skipped || []).filter(project => project.reason === 'missing').length;
   const failed = refresh.projects.filter(project => project.error).length;
   const lines = [];
+  if (refresh.skills?.length) lines.push('✓ Refreshed ' + refresh.skills.length + ' Skill installation(s). Restart affected agents.');
   if (refresh.runtimeRefreshed) lines.push(`✓ Refreshed integration runtime to ${refresh.runtimeVersion}. Restart agents/MCP services using this CLI home.`);
   if (refreshed.length) lines.push(`✓ Refreshed integrations in ${refreshed.length} ${refreshed.length === 1 ? 'project' : 'projects'}:\n${projectPreview(refreshed)}`);
   if (unconfigured.length) lines.push(`• No managed integrations in ${unconfigured.length} ${unconfigured.length === 1 ? 'project' : 'projects'}; no changes needed:\n${projectPreview(unconfigured)}`);
