@@ -1,3 +1,4 @@
+import { skillStatus } from './skill-install.mjs';
 import { inspectRuntime } from './runtime.mjs';
 import { pendingDelegations } from './review.mjs';
 import { automation } from './automation.mjs';
@@ -49,7 +50,7 @@ export async function status(root, flags = {}, dependencies = {}) {
     .map(name => readJson(join(runtime, name), {}))
     .filter(item => item.targetKey === key && (!manifest.updatedAt || item.time >= manifest.updatedAt))
     .sort((a, b) => b.time.localeCompare(a.time)) : [];
-  const report = { runtime: inspectRuntime(), project: root, binding: target, automation: automation(root),
+  const report = { skills: skillStatus(root), runtime: inspectRuntime(), project: root, binding: target, automation: automation(root),
     workspace: target.kind === 'cloud' ? preferences(root).cloudBrain?.workspaceName : undefined,
     credentialsPresent: target.kind === 'cloud' ? Boolean(readJson(credentialPath(target.server), {}).tokens) : undefined,
     maintenance: pendingDelegations(root), mcp: inspectMcp(root), integrations: inspectIntegrations(root), receipts,
@@ -109,5 +110,6 @@ export function formatStatus(report) {
   }
   lines.push('', report.adoption);
   if (report.binding.kind === 'unbound') lines.push('Run mmx setup to get started.');
+  for (const item of report.skills || []) if (item.state !== 'absent') lines.push('Skill ' + item.agent + ' (' + item.scope + '): ' + item.state);
   return lines.join('\n');
 }

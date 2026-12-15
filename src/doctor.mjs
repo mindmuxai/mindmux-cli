@@ -1,3 +1,4 @@
+import { maintainSkill, repairable } from './skill-install.mjs';
 import { inspectCodexHooks } from './codex-hooks.mjs';
 import { inspectHookAvailability } from './hook-availability.mjs';
 import { AGENTS, requireHookOwnership } from './integrations.mjs';
@@ -100,6 +101,19 @@ export async function diagnose(root, flags = {}, dependencies = {}) {
     if (report.mcp.length) checks.push({ state: 'error', message: `Configuration preflight failed: ${error.message}`,
       next: 'Resolve the configuration conflict, then run mmx doctor again.' });
   }
+  const fixes = report.skills.filter(repairable);
+  if (fixes.length) {
+    const skillOnly = !repair.available || !checks.some(item => item.state === 'error');
+    if (skillOnly) repair = { available: true, skillOnly, actions: [], files: [], note: 'Only repair recorded Skills. Restart affected agents.' };
+    repair.skills = fixes;
+    repair.files.push(...fixes.map(item => item.path));
+    repair.actions.push('Restore missing or outdated managed Skill files.');
+  }
+  for (const item of report.skills.filter(item => item.state !== 'absent')) {
+    const state = repairable(item) ? 'error' : ['current', 'external'].includes(item.state) ? 'ok' : 'warning';
+    checks.push({ state, message: item.agent + ' ' + item.scope + ' Skill: ' + item.state,
+      ...(state === 'ok' ? {} : { next: 'Inspect mmx skill status --json. User edits are preserved.' }) });
+  }
   return { ...report, node: process.version, checks, warnings, repair, healthy: !checks.some(item => item.state === 'error') };
 }
 
@@ -139,7 +153,8 @@ export async function doctor(root, flags = {}, dependencies = {}) {
     }
   } else if (!flags.json) process.stderr.write(`${formatRepair(report.repair)}\n`);
   try {
-    const result = await (dependencies.applyRepair || applyRepair)(root, report.repair, flags, dependencies);
+    const result = report.repair.skillOnly ? {} : await (dependencies.applyRepair || applyRepair)(root, report.repair, flags, dependencies);
+    for (const item of report.repair.skills || []) maintainSkill(item, 'update');
     const verified = await inspect(root, flags, dependencies);
     return { ...verified, repairResult: { applied: true, backup: result.backup, next: 'Restart the configured agents in this project.' } };
   } catch (error) { return { ...report, healthy: false, repairResult: { applied: false, error: error.message } }; }

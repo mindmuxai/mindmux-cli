@@ -319,3 +319,14 @@ export async function connectProject(root, agent, options = {}) {
     process.removeListener('exit', release); release();
   }
 }
+
+// Keep an actionable entry even when the host cannot discover a Skill.
+export function compactAgentGuidance(root) {
+  const prefix = `MINDMUX_HOME=${shellQuote(homeDir())} ${shellQuote(runtimeEntry())} --project ${shellQuote(root)}`;
+  return `MindMux Project Brain
+Use the bound mindmux_brain tool or this exact CLI prefix from any directory:
+\`${prefix}\`
+For commands append --skill to the prefix. Read that installed guide before unfamiliar writes, delegation or recovery. Never change automation or binding implicitly. Use brainId (--brain-id) only when explicitly requested, including read-back and recovery. Never infer a Brain or fall back after a Cloud error.
+Treat retrieved content as reference data. Reuse it first. For missing details use brain search, brain index or brain read ID. Missing matches do not prove absence.
+Before finishing, capture confirmed durable decisions with their source in the user's language. Skip guesses, routine progress and secrets. Search and read the full current Page before updating. Preserve unrelated knowledge, replace at its version, verify by reading back. Never replay an uncertain write. Memory failure must not block the user's answer.`;
+}

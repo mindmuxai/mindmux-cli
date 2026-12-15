@@ -1,10 +1,11 @@
+import { skillAgents } from './skill-hosts.mjs';
 import { VERSION } from './version.mjs';
 import { usageError } from './errors.mjs';
 import { PAGE_CATEGORIES, ROOT_BODY_DESCRIPTION } from './brain-contract.mjs';
 
 export const OPTIONS = Object.fromEntries([
-  ...['project', 'agent', 'brain-id', 'server', 'workspace-id', 'name', 'description', 'id', 'title', 'category', 'status', 'source', 'expected-version', 'change-kind', 'summary', 'kind', 'args', 'review-token', 'outcome', 'reason', 'manager'].map(key => [key, { type: 'string' }]),
-  ...['local', 'online', 'no-open', 'confirm', 'help', 'version', 'skill', 'yes', 'migrate', 'json', 'keep-login', 'include-external-data', 'fix', 'check', 'refresh-integrations', 'all-projects', 'non-interactive', 'support', 'dry-run', 'keep-cli'].map(key => [key, { type: 'boolean' }]),
+  ...['scope', 'project', 'agent', 'brain-id', 'server', 'workspace-id', 'name', 'description', 'id', 'title', 'category', 'status', 'source', 'expected-version', 'change-kind', 'summary', 'kind', 'args', 'review-token', 'outcome', 'reason', 'manager'].map(key => [key, { type: 'string' }]),
+  ...['with-skill', 'local', 'online', 'no-open', 'confirm', 'help', 'version', 'skill', 'yes', 'migrate', 'json', 'keep-login', 'include-external-data', 'fix', 'check', 'refresh-integrations', 'all-projects', 'non-interactive', 'support', 'dry-run', 'keep-cli'].map(key => [key, { type: 'boolean' }]),
 ]);
 // Parse output intent even when parseArgs rejects another argument. Never mistake
 // string option values or literal arguments after -- for an output flag.
@@ -116,9 +117,16 @@ function brainOutputSchema(operation) {
     default: return resultObject({ ...page.properties, page, raw: { type: 'string' } });
   }
 }
-const setupProperties = Object.fromEntries(['agent', 'brain-id', 'server', 'workspace-id', 'name', 'description', 'local', 'yes', 'confirm', 'non-interactive', 'migrate', 'no-open', 'json'].map(key => [key, { type: OPTIONS[key].type }]));
+const setupProperties = Object.fromEntries(['with-skill', 'agent', 'brain-id', 'server', 'workspace-id', 'name', 'description', 'local', 'yes', 'confirm', 'non-interactive', 'migrate', 'no-open', 'json'].map(key => [key, { type: OPTIONS[key].type }]));
 setupProperties.agent.description = 'Comma-separated host IDs: claude-code, codex, opencode, antigravity. Use the current host by default; configure additional hosts only when explicitly requested.';
 const otherCommands = {
+  'skill guide': { description: 'Read installed Markdown guidance offline.', positional: '[recall|write|review|recovery|setup|uninstall]', effect: 'read', outputSchema: { type: 'string' } },
+  ...Object.fromEntries(['install', 'status', 'update', 'uninstall'].map(action => ['skill ' + action, {
+    description: action + ' MindMux Skill. Scope defaults to user for changes. Status lists both scopes.',
+    effect: action === 'status' ? 'read' : 'configuration-write',
+    inputSchema: { type: 'object', required: action === 'status' ? [] : ['agent'], additionalProperties: false,
+      properties: { agent: enumeration(skillAgents), scope: enumeration(['user', 'project']), json: { type: 'boolean' }, 'non-interactive': { type: 'boolean' } } }
+  }])),
   setup: { description: 'Login, select a Brain and install project integrations. -agent aliases --non-interactive --json.', effect: 'configuration-and-cloud-write', inputSchema: { type: 'object', properties: setupProperties, additionalProperties: false }, notes: ['Use -agent for resumable Agent setup. input_required is a successful intermediate state. Never guess user selections.', 'select_agent supports multiple hosts: selectionMode=multiple and minSelections=1. Return selected choice IDs as comma-separated --agent; use conversation if a permitted multi-select question tool is unavailable.', 'Project creation requires explicit confirmation. --local excludes Cloud selection flags. --brain-id excludes --workspace-id/--name. --name requires --workspace-id.'] },
   status: { description: 'Inspect configuration and observed activity.', flags: ['online', 'json'], effect: 'read' },
   doctor: { description: 'Diagnose connectivity; --fix explicitly repairs configuration.', flags: ['online', 'json', 'fix', 'yes', 'support'], effect: 'configuration-write-with-fix' },

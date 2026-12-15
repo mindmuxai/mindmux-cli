@@ -4,6 +4,8 @@
 
 **Remove project integrations before uninstalling the CLI.** Uninstalling the npm/pnpm package alone leaves hooks and MCP launchers pointing at a missing executable. Stop active agents and finish or cancel pending browser authorization and Brain writes before cleanup.
 
+Full uninstall also removes all recorded user and project Skills in this CLI home, including standalone installs. `--keep-cli` preserves Skills. Use `mmx skill uninstall --agent NAME --scope user|project` for discovery-only removal.
+
 ## Unified uninstall (recommended)
 
 Run this from a connected project:

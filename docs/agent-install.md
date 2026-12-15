@@ -6,6 +6,8 @@ Instructions for an agent installing MindMux in the user's current project. The 
 
 Once `mmx` is installed, `mmx --skill` prints its portable operating guide, including the resumable setup workflow. It is read-only and works before login or project initialization; it does not install a Skill into the host.
 
+For [optional Skill discovery](skills.md), use `mmx skill install --agent NAME` for the selected Skill host. If the user requests both project setup and user discovery, preserve `--with-skill` across setup retries. A partial result means the project is installed. Retry only the failed Skill, never the project creation.
+
 ## Install once
 
 1. Identify the intended project directory and current host agent (`codex`, `claude-code`, `opencode`, or `antigravity`). If unclear, ask. Do not configure the user's home directory or unrelated hosts.

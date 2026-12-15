@@ -5,7 +5,7 @@ import { binding, readJson, writeJson } from './storage.mjs';
 import { withBrain } from './brain.mjs';
 import { recall, truncateBytes } from './recall.mjs';
 import { beginReview, currentReview, reviewGeneration, reviewSnapshot, withReviewDelivery, stopReview, targetKey } from './review.mjs';
-import { agentGuidance } from './integrations.mjs';
+import { agentGuidance, compactAgentGuidance } from './integrations.mjs';
 import { hookProjectMatches } from './hook-scope.mjs';
 import { operationBudget, withOperationBudget } from './operation-budget.mjs';
 
@@ -17,7 +17,7 @@ export function recordHook(root, agent, event, values) {
   writeJson(join(root, `.mindmux/cli/last-${agent}-${event}.json`), { ...(budget ? { durationMs: Date.now() - budget.startedAt } : {}), time: new Date().toISOString(), targetKey: targetKey(root), agent, event, ...values });
 }
 
-const unboundContext = 'MindMux: this project has no selected Brain. Ask the user to choose an existing Cloud Brain, create a Project in an explicitly selected Workspace, or use mmx init --local. Do not infer a Brain from the folder name.';
+const unboundContext = 'MindMux: this project has no selected Brain. Skip proactive memory silently. Only for an explicit memory request without a target, ask the user to choose an existing Cloud Brain, create a Project in an explicitly selected Workspace, or use mmx init --local. Do not infer a Brain from the folder name.';
 
 const MAX_CONTEXT_BYTES = 9500;
 const MIN_KNOWLEDGE_BYTES = 256;
@@ -70,8 +70,10 @@ function recordScoped(root, agent, event, scope, values) {
 function contextOutput(event, context) {
   return { hookSpecificOutput: { hookEventName: event === 'prompt' ? 'UserPromptSubmit' : 'SessionStart', additionalContext: context } };
 }
+const compactHooks = () => process.env.MINDMUX_HOOK_GUIDANCE === 'compact';
 function hookContract(root, state) {
-  const complete = agentGuidance(root) + (state ? '\n' + reviewInstructions(state) : '');
+  const guidance = compactHooks() ? compactAgentGuidance : agentGuidance;
+  const complete = guidance(root) + (state ? '\n' + reviewInstructions(state) : '');
   if (Buffer.byteLength(complete) <= MAX_CONTEXT_BYTES - MIN_KNOWLEDGE_BYTES - Buffer.byteLength(KNOWLEDGE_HEADER)) return complete;
   // Preserve actionable review instructions instead of truncating an executable
   // path or token. If paths cannot fit, use the bound MCP facade or defer safely.
@@ -109,7 +111,7 @@ async function codexHook(root, event, input, scope) {
   let result;
   try {
     result = binding(root).kind === 'unbound' ? { context: unboundContext, pageIds: [] }
-      : await withBrain(root, brain => recall(brain, event === 'prompt' ? String(input.prompt || '').slice(0, 12000) : '', { includePolicy: false, maxBytes: hookBudget(root, state) }));
+      : await withBrain(root, brain => recall(brain, event === 'prompt' ? String(input.prompt || '').slice(0, 12000) : '', { includePolicy: false, showCoverage: compactHooks(), maxBytes: hookBudget(root, state) }));
   } catch (error) {
     return deliverCurrent(root, 'codex', event, input, scope, fresh => {
       recordScoped(root, 'codex', event, scope, { status: operationBudget()?.signal.aborted ? 'timeout' : 'error', ...(error.code ? { code: error.code } : {}), error: error.message.slice(0, 500) });
@@ -133,7 +135,7 @@ async function openCodeRecall(root, input, scope) {
     return deliverCurrent(root, 'opencode', 'prompt', input, scope, () => ({ recallKey }));
   }
   const result = binding(root).kind === 'unbound' ? { context: unboundContext, pageIds: [] }
-    : await withBrain(root, brain => recall(brain, input.prompt.slice(0, 12000), { includePolicy: false, maxBytes: hookBudget(root) }));
+    : await withBrain(root, brain => recall(brain, input.prompt.slice(0, 12000), { includePolicy: false, showCoverage: compactHooks(), maxBytes: hookBudget(root) }));
   return deliverCurrent(root, 'opencode', 'prompt', input, scope, () => {
     const context = hookContext(root, result.context);
     recordScoped(root, 'opencode', 'prompt', scope, { status: 'emitted', bytes: Buffer.byteLength(context), pageIds: result.pageIds });
@@ -178,7 +180,7 @@ async function handleHookActive(root, agent, event, input, scope) {
   writeJson(path, { targetKey: key, stopped, turnActive });
   let result;
   try { result = binding(root).kind === 'unbound' ? { context: unboundContext, pageIds: [] }
-    : await withBrain(root, brain => recall(brain, event === 'prompt' ? String(input.prompt || '').slice(0, 12000) : '', { includePolicy: agent === 'cursor', maxBytes: agent === 'cursor' ? 8192 : hookBudget(root) }));
+    : await withBrain(root, brain => recall(brain, event === 'prompt' ? String(input.prompt || '').slice(0, 12000) : '', { includePolicy: agent === 'cursor', showCoverage: agent !== 'cursor' && compactHooks(), maxBytes: agent === 'cursor' ? 8192 : hookBudget(root) }));
   } catch (error) {
     if (!freshScope(root, agent, event, input, scope)) return {};
     recordScoped(root, agent, event, scope, { status: 'error', error: error.message.slice(0, 500) });

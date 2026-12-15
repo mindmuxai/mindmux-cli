@@ -98,3 +98,9 @@ Global MCP defaults require one client workspace root; workspace errors have
 `WORKSPACE_REQUIRED`, `WORKSPACE_AMBIGUOUS`, `WORKSPACE_UNAVAILABLE` or
 `WORKSPACE_CHANGED` codes and `outcome: not-started`. They must not cause a retry
 against the server process's startup repository.
+
+## Optional Skill discovery
+
+`mmx skill status --json` returns a `skills` array, optionally filtered by agent and scope. Install, update and uninstall require a single agent and return the destination and state. Both `mmx skill guide [TOPIC]` and `mmx --skill` emit Markdown only. Inspect command metadata with `mmx schema skill install`.
+
+Only setup calls with `--with-skill` can return `status: partial`, a nonzero exit with `installed: true`, successful `skills` and separate `skillErrors`. Preserve the committed project, inspect discovery and retry only the requested Skill. Full uninstall previews include recorded Skills. See [the lifecycle guide](skills.md).

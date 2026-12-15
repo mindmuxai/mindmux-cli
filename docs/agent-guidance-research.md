@@ -23,7 +23,7 @@ Reviewed on 2026-12-04. This comparison covers published agent-facing prompts, h
 - The Skill starts with scope and pause state, then selective retrieval, write choices and supplied-token review. Failure recovery, optional delegation, setup and upgrades have their own conditional sections.
 - `mmx schema` remains the parameter reference. The Skill keeps examples and non-obvious constraints, rather than duplicating all fields and enums.
 
-The Skill stays self-contained because `mmx --skill` prints one Markdown document from any directory. Splitting required instructions into relative reference files would make that transport incomplete. Progressive disclosure here means conditional sections and offline schema discovery; it does not mean pretending that uninstalled supporting files are available.
+The CLI manual stays self-contained because `mmx --skill` prints one Markdown document from any directory. Splitting required instructions into relative reference files would make that transport incomplete. The optional [bootstrap Skill](skills.md) points to this manual, topic views and offline schema discovery. It only references files installed alongside the bootstrap.
 
 ## Invariants and validation
 

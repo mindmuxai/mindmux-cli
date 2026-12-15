@@ -1,3 +1,5 @@
+import { manageSkill } from './skill-install.mjs';
+import { skillAgents } from './skill-hosts.mjs';
 import { planLegacyHookRemoval, applyLegacyHookRemoval } from './legacy-hook-migration.mjs';
 import { acquireProjectLock } from './project-lock.mjs';
 import { snapshot, transaction } from './configuration-transaction.mjs';
@@ -183,6 +185,8 @@ export async function setup(root, flags = {}, dependencies = {}) {
       const installed = supported.filter(name => { try { execFileSync('/usr/bin/which', [executable[name]], { stdio: 'ignore' }); return true; } catch { return false; } });
       agents = agentsFrom(await prompts.agents(installed));
     }
+    if (flags['with-skill'] && agents.some(agent => !skillAgents.includes(agent)))
+      throw new Error('No Skill location is defined for one or more selected hosts.');
     selectedAgents = agents.join(',');
     if (flags.local && (flags['brain-id'] || flags.name || flags['workspace-id'] || flags.server)) throw new Error('--local cannot be combined with Cloud selection flags.');
     if (flags['brain-id'] && (flags.name || flags['workspace-id'])) throw new Error('Choose --brain-id or Workspace/project creation flags.');
@@ -305,7 +309,7 @@ export async function setup(root, flags = {}, dependencies = {}) {
     step('Installing project integrations');
     ensureRuntime();
     const legacyPlans = migrate ? new Map(agents.filter(agent => legacyAgents.includes(agent)).map(agent => [agent, planLegacyHookRemoval(root, agent)])) : new Map();
-    return await transaction(root, files, async () => {
+    const result = await transaction(root, files, async () => {
       if (flags.local) {
         // Local Brain data survives a configuration rollback and is never deleted by remove.
         if (!dependencies.repair) {
@@ -338,6 +342,20 @@ export async function setup(root, flags = {}, dependencies = {}) {
       return { ...(machine ? { status: 'ready', restartRequired: true, trustRequired: true } : {}), installed: true, project: root, binding: binding(root), agents, mcp: probe, ...(mcpProbes.length > 1 ? { mcpProbes } : {}), codexHooks, warnings,
         next: 'Restart the selected Agent in this project and approve its MCP/project/hook trust prompts. For Codex, trust the project and review the installed hooks with /hooks.' };
     });
+    // User Skills are shared across projects and outside the project rollback boundary.
+    if (flags['with-skill']) {
+      result.skills = [];
+      result.skillErrors = [];
+      for (const agent of agents) {
+        try { result.skills.push(manageSkill(root, 'install', { agent })); }
+        catch (error) { result.skillErrors.push(agent + ': ' + error.message); }
+      }
+      if (result.skillErrors.length) {
+        result.status = 'partial';
+        result.next = 'Project installed. Inspect mmx skill status --json and retry only the failed Skill installation. ' + result.next;
+      }
+    }
+    return result;
   } catch (error) {
     if (error.name === 'ExitPromptError') throw new Error('Setup cancelled.');
     const quote = value => "'" + String(value).replaceAll("'", "'\"'\"'") + "'";

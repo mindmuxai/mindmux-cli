@@ -11,7 +11,7 @@ import { notifyUpdate } from '../src/update.mjs';
 const run = promisify(execFile);
 const root = fileURLToPath(new URL('..', import.meta.url));
 const bin = join(root, 'bin/mmx.mjs');
-const skill = readFileSync(join(root, 'skills/mindmux-cli/SKILL.md'), 'utf8');
+const skill = readFileSync(join(root, 'docs/agent/guide.md'), 'utf8');
 
 function fixture(t) {
   const dir = mkdtempSync(join(tmpdir(), "mmx skill 'quoted' "));
@@ -73,10 +73,12 @@ test('npm package includes the Skill and its reader works after relocation', asy
   const manifest = Array.isArray(packed) ? packed[0] : packed['@mindmux/cli'];
   assert.ok(Array.isArray(manifest?.files), 'npm pack must return a package file manifest');
   const paths = new Set(manifest.files.map(file => file.path));
+  assert.ok(paths.has('docs/agent/guide.md'));
   assert.ok(paths.has('skills/mindmux-cli/SKILL.md'));
+  assert.ok(paths.has('skills/mindmux-cli/references/install.md'));
   assert.ok(paths.has('src/skill.mjs'));
   const relocated = join(f.dir, 'relocated-package');
-  for (const path of ['src/skill.mjs', 'skills/mindmux-cli/SKILL.md']) {
+  for (const path of ['src/skill.mjs', 'src/errors.mjs', 'docs/agent/guide.md']) {
     cpSync(join(root, path), join(relocated, path), { recursive: true });
   }
   const { readSkill } = await import(pathToFileURL(join(relocated, 'src/skill.mjs')).href);

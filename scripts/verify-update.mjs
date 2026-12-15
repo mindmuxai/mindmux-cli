@@ -110,6 +110,16 @@ for (const manager of managers) {
   }
   for (const project of projects) await verify(project);
   console.log(`${manager}: legacy updater migration and removal of old package/Node passed; testing external upgrade…`);
+  // An upgrade must not opt existing projects into discovery. Explicit project
+  // installations have their own receipts, including outside setup manifests.
+  const discovery = join(projects[0], '.agents/skills/mindmux-cli');
+  assert.equal(existsSync(discovery), false);
+  assert.match(await command(entry, ['--skill'], minimal), /## 4. Complete a supplied review/);
+  await command(entry, ['--project', projects[0], 'skill', 'install', '--scope', 'project', '--agent', 'codex'], minimal);
+  const bootstrap = readFileSync(join(discovery, 'SKILL.md'), 'utf8');
+  assert.match(bootstrap, /mmx --skill/);
+  const ref = join(discovery, 'references/install.md');
+  rmSync(ref);
   await install(packs.external);
   const externalPackage = realpathSync(join(rootDir, '@mindmux/cli'));
   assert.equal(await command(entry, ['--version'], minimal), '0.1.12');
@@ -122,7 +132,11 @@ for (const manager of managers) {
   const refreshed = JSON.parse(await command(process.execPath, [join(latestPackage, 'bin/mmx.mjs'), '--project', projects[0], 'update', '--refresh-integrations', '--json'], env));
   assert.deepEqual(refreshed.warnings, []); assert.equal(await command(entry, ['--version'], minimal), '0.1.13');
   for (const project of projects) await verify(project);
-  reports.push({ manager, publishedLegacy: '0.1.11', oldUpdaterMigration: true, projects: projects.length, realGitWorktree: true, firstCandidateFailurePreservedLegacy: true, legacyRefreshTimeout, retiredPackageAndNodeRemoved: true, externalUpgradeAndRemoval: true, offlineResync: true, hooksAndMcpEmptyPath: true });
+  assert.deepEqual(refreshed.skills.map(item => item.path), [discovery]);
+  assert.ok(existsSync(ref));
+  assert.equal(readFileSync(join(discovery, 'SKILL.md'), 'utf8'), bootstrap);
+  assert.match(await command(entry, ['skill', 'guide', 'review'], minimal), /--review-token/);
+  reports.push({ manager, skillRefresh: true, publishedLegacy: '0.1.11', oldUpdaterMigration: true, projects: projects.length, realGitWorktree: true, firstCandidateFailurePreservedLegacy: true, legacyRefreshTimeout, retiredPackageAndNodeRemoved: true, externalUpgradeAndRemoval: true, offlineResync: true, hooksAndMcpEmptyPath: true });
 }
 writeFileSync(join(dir, 'results.json'), JSON.stringify(reports, null, 2));
 console.log(JSON.stringify({ directory: dir, reports }, null, 2));
