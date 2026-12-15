@@ -151,6 +151,32 @@ async function stdin(limit = 1024 * 1024) {
   }
   return value;
 }
+
+// Only the one-shot hook command owns process termination. A cancelled HTTPS
+// handshake can keep Node alive even after the MCP client has closed.
+async function hookCommand(root, agent, event) {
+  const remaining = ms => Math.max(0, ms - process.uptime() * 1000);
+  let fallback = () => ({});
+  let watchdog;
+  const deadline = new Promise(resolve => {
+    watchdog = setTimeout(() => resolve(fallback()), remaining(8000));
+  });
+  const work = async () => {
+    let input;
+    try { input = JSON.parse((await stdin()) || '{}'); }
+    catch { return {}; }
+    if (agent === 'opencode' && event === 'scope') return { matches: hookProjectMatches(root, input) };
+    return runHook(root, agent, event, input, handler => { fallback = handler; });
+  };
+
+  // One writer for either outcome. Leave a second for pipe backpressure
+  // and another for host overhead before Codex's 10-second deadline.
+  const result = await Promise.race([work(), deadline]).finally(() => clearTimeout(watchdog));
+  setTimeout(() => process.exit(0), remaining(9000));
+  process.stdout.once('error', () => process.exit(0));
+  process.stdout.write(JSON.stringify(result, null, 2) + '\n', () => process.exit(0));
+}
+
 const output = value => console.log(JSON.stringify(value, null, 2));
 const need = (value, name) => { if (typeof value !== 'string' || !value.trim()) throw usageError(`${name} is required.`); return value; };
 const body = async () => need((await stdin()).trim(), 'Nonempty stdin');
@@ -324,13 +350,7 @@ For optional local data/login deletion and manual recovery, see docs/uninstall.m
     const { serveMcp } = await import('./mcp-server.mjs');
     await serveMcp(root, { pinned: Boolean(flags.project), server: flags.server }); return;
   }
-  if (command === 'hook') {
-    let input;
-    try { input = JSON.parse((await stdin()) || '{}'); }
-    catch { output({}); return; }
-    if (flags.agent === 'opencode' && action === 'scope') { output({ matches: hookProjectMatches(root, input) }); return; }
-    output(await runHook(root, flags.agent, action, input)); return;
-  }
+  if (command === 'hook') return hookCommand(root, flags.agent, action);
   if (command === 'login') {
     const server = selectedServer();
     if (flags['non-interactive']) {
