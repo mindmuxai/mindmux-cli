@@ -93,14 +93,14 @@ export async function notifyUpdate({ argv = process.argv.slice(2), stdin = proce
 
 // Nonzero exit can still carry a complete per-project refresh report. Preserve
 // only the expected shape, and always retain execution failure separately.
-function failedRefreshReport(error) {
+function failedRefreshReport(error, retry) {
   let report;
   try { report = JSON.parse(error.stdout); } catch { return; }
   const object = value => value && typeof value === 'object' && !Array.isArray(value);
   if (!object(report) || typeof report.refreshed !== 'boolean' || !Array.isArray(report.projects)
     || !report.projects.every(item => object(item) && typeof item.project === 'string' && typeof item.refreshed === 'boolean')
     || !Array.isArray(report.warnings) || !report.warnings.every(item => typeof item === 'string')) return;
-  const warning = 'Refresh subprocess did not complete successfully. Per-project results are retained; resolve failures and rerun mmx update --refresh-integrations.';
+  const warning = 'Refresh subprocess did not complete successfully. Per-project results are retained; resolve failures and rerun ' + retry + '.';
   return { ...report, warnings: [...report.warnings, warning], execution: {
     succeeded: false,
     ...(Number.isInteger(error.code) || typeof error.code === 'string' ? { exitCode: error.code } : {}),
@@ -135,6 +135,7 @@ function hasLegacyConnections(plan, home) {
 export async function update(root, flags = {}, dependencies = {}) {
   if (flags.manager && !['npm', 'pnpm', 'mise'].includes(flags.manager)) throw new Error('--manager must be npm, pnpm or mise.');
   const run = dependencies.run || runCommand;
+  const retry = 'mmx update --refresh-integrations' + (flags['no-skill'] ? ' --no-skill' : '') + (flags['non-interactive'] ? ' -agent' : '');
   const current = dependencies.current || VERSION;
   // Metadata-only probing is cheap for ordinary npm/source installations.
   // Already-current and check-only commands never need npm/pnpm ownership probes.
@@ -153,15 +154,17 @@ export async function update(root, flags = {}, dependencies = {}) {
     if (!release) throw new Error('Another update is active. Wait for it to finish before refreshing connections.');
     process.once('exit', release);
     try {
-      const refresh = await (dependencies.refresh || refreshUpdateProjects)(root, { allProjects: true, home: dependencies.home || homeDir() });
+      const refresh = await (dependencies.refresh || refreshUpdateProjects)(root, { allProjects: true, home: dependencies.home || homeDir(), ...(flags['no-skill'] ? { noSkill: true } : {}) });
       const needsInstaller = manual && (report.available || installation.manual);
       return { ...report, status: needsInstaller ? 'manual' : 'current', ...(needsInstaller ? { installation, message: installation.kind === 'source' ? 'Source installation detected. Update your checkout and reinstall using your original source-install workflow; local changes were not modified.' : installation.reason } : {}), refresh, warnings: refresh.warnings || [],
-        next: refreshNext(refresh) };
+        next: refreshNext(refresh, retry) };
     } finally { process.removeListener('exit', release); release(); }
   }
   if (report.node && !semver.satisfies(process.versions.node, report.node)) throw new Error(`MindMux ${report.latest} requires Node.js ${report.node}. Upgrade Node.js first.`);
   const plan = (dependencies.projects || updateProjects)(root, { allProjects: true, home: dependencies.home || homeDir() });
   if (!flags.yes) {
+    if (flags['non-interactive']) return { ...report, status: 'input_required', step: 'confirm_update', projects: plan.projects,
+      next: 'Confirm the package upgrade and integration refresh with the user. Preserve options and add --yes to mmx update -agent.' };
     if (!dependencies.prompts && !(process.stdin.isTTY && process.stderr.isTTY)) throw new Error('Run mmx update in an interactive terminal, or pass --yes.');
     const confirmed = await (dependencies.prompts || createSetupPrompts()).confirm(`Update MindMux ${current} → ${report.latest} using ${installation.manager}? Check ${plan.projects.length} project ${plan.projects.length === 1 ? 'directory' : 'directories'} and refresh managed connections:\n${projectPreview(plan.projects)}`);
     if (!confirmed) return { ...report, status: 'cancelled' };
@@ -185,7 +188,7 @@ export async function update(root, flags = {}, dependencies = {}) {
     if (premigration && (premigration.warnings?.length || premigration.projects?.some(project => project.error || project.status === 'failed'))) {
       return { ...report, status: 'manual', installation, premigration, refresh: premigration,
         message: 'Update was not installed because legacy connections could not be safely migrated before package replacement.',
-        warnings: premigration.warnings || [], next: 'Resolve the project errors with mmx doctor --fix or mmx update --refresh-integrations, then retry mmx update. The package installer was not run.' };
+        warnings: premigration.warnings || [], next: 'Resolve the project errors with mmx doctor --fix or ' + retry + ', then retry the original update command. The package installer was not run.' };
     }
     let installedVersion, nextExec;
     if (installation.kind === 'mise') {
@@ -213,19 +216,19 @@ export async function update(root, flags = {}, dependencies = {}) {
     const warnings = [];
     let refresh;
     try {
-      refresh = JSON.parse(await run(nextExec.command, [...nextExec.argsPrefix, '--project', root, 'update', '--refresh-integrations', '--json', '--all-projects'], { timeout: 30000 }));
+      refresh = JSON.parse(await run(nextExec.command, [...nextExec.argsPrefix, '--project', root, 'update', '--refresh-integrations', '--json', '--all-projects', ...(flags['no-skill'] ? ['--no-skill'] : [])], { timeout: 30000 }));
       warnings.push(...(refresh.warnings || []));
     } catch (error) {
-      refresh = failedRefreshReport(error);
+      refresh = failedRefreshReport(error, retry);
       if (refresh) warnings.push(...refresh.warnings);
-      else warnings.push(`CLI updated, but project connections could not be refreshed: ${error.message}. Run mmx update --refresh-integrations; inspect per-project conflicts with mmx doctor.`);
+      else warnings.push(`CLI updated, but project connections could not be refreshed: ${error.message}. Run ${retry}; inspect per-project conflicts with mmx doctor.`);
     }
     try {
       const pathVersion = await run('mmx', ['--version']);
       if (pathVersion !== report.latest) warnings.push(`Your shell resolves mmx ${pathVersion}, not ${report.latest}. Check PATH for multiple installations.`);
     } catch { warnings.push('Could not verify mmx on PATH. Check PATH or reopen your terminal.'); }
     return { ...report, status: 'updated', manager: installation.manager, installedVersion, ...(premigration ? { premigration } : {}), refresh, warnings,
-      next: refresh ? refreshNext(refresh) : 'Resolve the refresh warning, then run mmx update --refresh-integrations.' };
+      next: refresh ? refreshNext(refresh, retry) : 'Resolve the refresh warning, then run ' + retry + '.' };
   } finally { process.removeListener('exit', releaseLock); releaseLock(); }
 }
 
@@ -243,10 +246,11 @@ function projectPreview(projects) {
   return visible.join('\n');
 }
 
-function refreshNext(refresh) {
+function refreshNext(refresh, retry) {
   if (refresh.runtimeRefreshed) return 'Restart agents/MCP services using this CLI home to load the refreshed integration runtime.' + (refresh.warnings?.length ? ' Resolve the warnings above.' : '');
   if (refresh.refreshed) return 'Restart agents/MCP services in refreshed projects.' + (refresh.warnings?.length ? ' Resolve the warnings above for other projects.' : '');
-  return refresh.warnings?.length ? 'Resolve the warnings above, then run mmx update --refresh-integrations.' : 'No agent restart is needed.';
+  if (refresh.skills?.length) return 'Restart affected agents to load refreshed Skills.' + (refresh.warnings?.length ? ' Resolve the warnings above.' : '');
+  return refresh.warnings?.length ? 'Resolve the warnings above, then run ' + retry + '.' : 'No agent restart is needed.';
 }
 
 // Shared by upgrades, already-current updates and offline integration refresh.

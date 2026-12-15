@@ -1,3 +1,4 @@
+import './isolated-home.mjs';
 import { parse, stringify } from 'smol-toml';
 import { shellQuote } from '../src/integrations.mjs';
 import test from 'node:test';

@@ -16,7 +16,13 @@ Choose one scope per host. Changes default to user scope. Status lists both scop
 
 Status lists each physical location once. For the shared directory, `agents` tracks the requested registrations. Install with `--agent codex`, `opencode`, `antigravity` or `cursor`. Removing one leaves the Skill discoverable while another registration remains. Discovery is shared, even when only one registration is requested. Other hosts or higher-priority locations may supply their own copy. See the host documentation for [Codex](https://developers.openai.com/codex/skills/), [Claude Code](https://code.claude.com/docs/en/skills), [OpenCode](https://opencode.ai/docs/skills/), [Antigravity](https://antigravity.google/docs/skills/) and [Cursor](https://cursor.com/docs/context/skills).
 
-For a new integration, explicitly add `--with-skill` to setup for any supported setup host. Cursor uses the standalone Skill commands. This installs user discovery only after the project transaction and MCP probe succeed. Keep the flag on resumable setup calls. A Skill failure returns a nonzero exit, `status: partial`, `installed: true` and `skillErrors`. Retry only the Skill. Existing setup, connect and upgrade flows never add discovery to unregistered hosts.
+Setup registers a user Skill for selected hosts after the project transaction and MCP probe succeed. Cursor uses standalone Skill commands or migration from managed connections. For a project-only installation, install with `--scope project` first. Automatic registration skips a new user copy when all successfully refreshed projects for that host already have project copies. External user copies stay under their original installer.
+
+`mmx setup --no-skill --agent codex` disables automatic user registration for Codex in this CLI home. Use `mmx skill disable --agent codex -agent` to save just this preference without setup. It keeps existing files and their maintenance active. Use `mmx skill uninstall --agent codex` to remove the registration and remember the opt-out. Project uninstall has no effect on user preferences. Re-enable with `mmx skill install --agent codex` or `setup --with-skill`. A shared directory may still be visible to disabled hosts. Inspect `mmx skill status --agent codex -agent` for preferences, registration and file state.
+
+`mmx update` and `mmx update --refresh-integrations` migrate successfully refreshed hosts, even on an already-current CLI. Add `--no-skill` to persistently disable automatic registration for those hosts. External package upgrades need the refresh command from the new management CLI. Check-only calls, switching Brains and project repairs do not register hosts. No package installation script writes user Skills.
+
+Agents should preserve `resumeFlags` across setup steps. A Skill failure returns a nonzero exit, `status: partial`, `installed: true` and `skillErrors`. Inspect `skillResults` and retry only the failed Skill.
 
 ## Maintenance and compatibility
 

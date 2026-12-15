@@ -1,3 +1,4 @@
+import { VERSION } from '../src/version.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync, existsSync, readdirSync, symlinkSync, cpSync, realpathSync, chmodSync } from 'node:fs';
@@ -14,7 +15,7 @@ function fixture(t) {
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const root = join(dir, 'project'); mkdirSync(root);
   const home = join(dir, 'home');
-  return { dir, root, home, env: { ...process.env, MINDMUX_HOME: home, CODEX_HOME: join(dir, 'codex'), MINDMUX_NO_UPDATE_CHECK: '1' } };
+  return { dir, root, home, env: { ...process.env, HOME: dir, CLAUDE_CONFIG_DIR: join(dir, 'claude'), MINDMUX_HOME: home, CODEX_HOME: join(dir, 'codex'), MINDMUX_NO_UPDATE_CHECK: '1' } };
 }
 const cli = async (f, root, ...args) => JSON.parse((await exec(process.execPath, [bin, '--project', root, ...args, '--json'], { env: f.env })).stdout);
 const setup = (f, root = f.root) => cli(f, root, 'setup', '--local', '--agent', 'claude-code,codex', '--yes');
@@ -186,13 +187,18 @@ test('real npm self-uninstall in an isolated global prefix removes the executabl
   for (const folder of ['src', 'bin', 'skills', 'docs']) cpSync(join(repo, folder), join(packageRoot, folder), { recursive: true });
   rmSync(join(packageRoot, 'node_modules'), { recursive: true, force: true });
   symlinkSync(join(repo, 'node_modules'), join(packageRoot, 'node_modules'));
-  put(join(packageRoot, 'package.json'), { ...JSON.parse(readFileSync(join(repo, 'package.json'))), version: '0.1.10' });
+  put(join(packageRoot, 'package.json'), JSON.parse(readFileSync(join(repo, 'package.json'))));
   const env = { ...f.env, npm_config_prefix: prefix };
   await exec(process.execPath, [join(packageRoot, 'bin/mmx.mjs'), '--project', f.root, 'setup', '--local', '--agent', 'claude-code,codex', '--yes', '--json'], { env });
   const { stdout } = await exec(process.execPath, [join(packageRoot, 'bin/mmx.mjs'), '--project', f.root, 'uninstall', '--manager', 'npm', '--yes', '--json'], { env, timeout: 30000 }).catch(error => { throw new Error(error.stdout || error.message); });
   const result = JSON.parse(stdout);
   assert.equal(result.status, 'uninstalled'); assert.equal(result.packageRemoved, true);
   assert.equal(existsSync(packageRoot), false);
+  assert.equal(result.skills.length, 2);
+  for (const skill of result.skills) {
+    assert.equal(skill.state, 'removed');
+    assert.equal(existsSync(skill.path), false);
+  }
   assert.ok(existsSync(join(f.root, 'brain/index.md')));
   assert.ok(!readFileSync(join(f.root, '.codex/hooks.json'), 'utf8').includes('/runtime/mmx'));
   assert.equal(existsSync(join(f.home, 'update.lock')), false);
@@ -205,25 +211,30 @@ test('real pnpm self-uninstall handles versioned global paths in an isolated ins
   catch { t.skip('pnpm is not installed'); return; }
   const f = fixture(t), globalDir = join(f.dir, 'pnpm-global'), binDir = join(f.dir, 'pnpm-bin'), stub = join(f.dir, 'stub');
   mkdirSync(stub); mkdirSync(binDir);
-  put(join(stub, 'package.json'), { name: '@mindmux/cli', version: '0.1.10', type: 'module', bin: { mmx: 'bin/mmx.mjs' } });
+  put(join(stub, 'package.json'), { name: '@mindmux/cli', version: VERSION, type: 'module', bin: { mmx: 'bin/mmx.mjs' } });
   put(join(stub, 'bin/mmx.mjs'), '#!/usr/bin/env node\n');
   await exec('npm', ['pack', '--pack-destination', f.dir], { cwd: stub });
   const quote = value => "'" + value.replaceAll("'", "'\\''") + "'";
   const wrapper = join(binDir, 'pnpm');
   put(wrapper, `#!/bin/sh\nexec ${quote(pnpm)} --config.global-dir=${quote(globalDir)} --config.global-bin-dir=${quote(binDir)} --config.store-dir=${quote(join(f.dir, 'store'))} "$@"\n`); chmodSync(wrapper, 0o755);
   const env = { ...f.env, PATH: binDir + ':' + process.env.PATH, npm_config_prefix: join(f.dir, 'isolated-npm'), PNPM_HOME: binDir, CI: 'true' };
-  await exec(wrapper, ['add', '-g', join(f.dir, 'mindmux-cli-0.1.10.tgz'), '--store-dir', join(f.dir, 'store')], { env, timeout: 30000 });
+  await exec(wrapper, ['add', '-g', join(f.dir, 'mindmux-cli-' + VERSION + '.tgz'), '--store-dir', join(f.dir, 'store')], { env, timeout: 30000 });
   const globalRoot = (await exec(wrapper, ['root', '-g'], { env })).stdout.trim();
   const packageRoot = realpathSync(join(globalRoot, '@mindmux/cli'));
   for (const folder of ['src', 'bin', 'skills', 'docs']) cpSync(join(repo, folder), join(packageRoot, folder), { recursive: true });
   rmSync(join(packageRoot, 'node_modules'), { recursive: true, force: true });
   symlinkSync(join(repo, 'node_modules'), join(packageRoot, 'node_modules'));
-  put(join(packageRoot, 'package.json'), { ...JSON.parse(readFileSync(join(repo, 'package.json'))), version: '0.1.10' });
+  put(join(packageRoot, 'package.json'), JSON.parse(readFileSync(join(repo, 'package.json'))));
   await exec(process.execPath, [join(packageRoot, 'bin/mmx.mjs'), '--project', f.root, 'setup', '--local', '--agent', 'claude-code,codex', '--yes', '--json'], { env });
   const { stdout } = await exec(process.execPath, [join(packageRoot, 'bin/mmx.mjs'), '--project', f.root, 'uninstall', '--manager', 'pnpm', '--yes', '--json'], { env, timeout: 30000 }).catch(error => { throw new Error(error.stdout || error.message); });
   const result = JSON.parse(stdout);
   assert.equal(result.status, 'uninstalled'); assert.equal(result.packageRemoved, true);
   assert.equal(existsSync(join(globalRoot, '@mindmux/cli')), false);
+  assert.equal(result.skills.length, 2);
+  for (const skill of result.skills) {
+    assert.equal(skill.state, 'removed');
+    assert.equal(existsSync(skill.path), false);
+  }
   assert.ok(existsSync(join(f.root, 'brain/index.md')));
   assert.ok(!readFileSync(join(f.root, '.codex/hooks.json'), 'utf8').includes('/runtime/mmx'));
 });
@@ -280,7 +291,10 @@ test('uninstall locks prevent reconnect and setup during the final installer che
   for (const scenario of ['connect', 'empty-setup']) {
     const f = fixture(t);
     if (scenario === 'connect') await setup(f);
-    const savedHome = process.env.MINDMUX_HOME; process.env.MINDMUX_HOME = f.home;
+    // The parent must resolve the same host destinations as its setup child.
+    const keys = ['HOME', 'CLAUDE_CONFIG_DIR', 'MINDMUX_HOME'];
+    const saved = new Map(keys.map(key => [key, process.env[key]]));
+    for (const key of keys) process.env[key] = f.env[key];
     try {
       const fakePackage = join(f.dir, 'fake/node_modules/@mindmux/cli'); mkdirSync(fakePackage, { recursive: true });
       const installation = { kind: 'global', manager: 'npm', globalRoot: join(f.dir, 'fake/node_modules'), path: fakePackage };
@@ -299,7 +313,12 @@ test('uninstall locks prevent reconnect and setup during the final installer che
       const hooks = join(f.root, '.codex/hooks.json');
       assert.ok(!existsSync(hooks) || !readFileSync(hooks, 'utf8').includes('/runtime/mmx'));
       if (scenario === 'empty-setup') assert.equal(existsSync(join(f.root, '.mindmux')), false);
-    } finally { if (savedHome === undefined) delete process.env.MINDMUX_HOME; else process.env.MINDMUX_HOME = savedHome; }
+    } finally {
+      for (const [key, value] of saved) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
   }
 });
 

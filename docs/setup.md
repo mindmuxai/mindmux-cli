@@ -170,3 +170,7 @@ Explicit Brain commands and MCP operations remain available for manual tests. Th
 The state is stored in ignored, local `.mindmux/cli/automation.json`, separately for each project/worktree. CLI upgrades, integration refreshes, Brain switches and repeated setup preserve it. `clean` removes it with the other local state; the default is enabled. `status` and `brain status` expose the current state. A malformed state suppresses automatic Hook output; an explicit `pause` or `resume` repairs it.
 
 The controls appear in user help but are deliberately absent from Agent command discovery, the Skill and MCP tools. Agents are instructed not to change automatic-memory settings unless the user explicitly asks. This is a workflow boundary, not an access restriction on an Agent that can execute arbitrary shell commands.
+
+## Skill registration
+
+Setup and integration refresh register a [user Skill](skills.md) for configured hosts by default. Use `--no-skill` to persist an opt-out. After upgrading through the package manager, run `mmx update --refresh-integrations` from the new CLI. To pin a published CLI version, use `npm install -g @mindmux/cli@VERSION` with an actual release number. The bootstrap ships with that CLI. Older CLIs may only support `mmx --skill`.

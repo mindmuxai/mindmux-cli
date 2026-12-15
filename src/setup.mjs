@@ -1,4 +1,4 @@
-import { manageSkill } from './skill-install.mjs';
+import { configureSkills } from './skill-install.mjs';
 import { skillAgents } from './skill-hosts.mjs';
 import { planLegacyHookRemoval, applyLegacyHookRemoval } from './legacy-hook-migration.mjs';
 import { acquireProjectLock } from './project-lock.mjs';
@@ -153,6 +153,9 @@ export async function switchBrain(root, flags = {}, dependencies = {}) {
 }
 
 export async function setup(root, flags = {}, dependencies = {}) {
+  if (flags['no-skill'] && flags['with-skill']) throw new Error('Choose only one Skill option.');
+  const skillMode = flags['no-skill'] ? 'disabled' : flags['with-skill'] ? 'enabled' : 'auto';
+  const skillFlag = skillMode === 'disabled' ? '--no-skill' : skillMode === 'enabled' ? '--with-skill' : '';
   let stage = 'checking project configuration';
   let recovery;
   let selectedAgents = flags.agent;
@@ -161,7 +164,7 @@ export async function setup(root, flags = {}, dependencies = {}) {
     if (!flags.json) process.stderr.write(`• ${message}…\n`);
   };
   const machine = Boolean(flags['non-interactive']);
-  const inputRequired = (step, extra = {}) => ({ status: 'input_required', installed: false, step, project: root,
+  const inputRequired = (step, extra = {}) => ({ status: 'input_required', installed: false, step, project: root, skillMode, resumeFlags: ['-agent', ...(skillFlag ? [skillFlag] : [])],
     interaction: { preferred: 'host-native-choice', fallback: 'conversation',
       guidance: 'Use an available and permitted host question tool (Claude Code: AskUserQuestion; Codex: request_user_input or request_user_input_async). Respect tool option limits; paginate long lists without hiding choices. If unavailable or unsuitable, ask one concise conversational question. Do not change host settings or modes automatically. Do not repeat a question already presented by the tool.' }, ...extra });
   const interactive = !machine && !flags.yes && Boolean(dependencies.prompts || (process.stdin.isTTY && process.stderr.isTTY));
@@ -343,16 +346,14 @@ export async function setup(root, flags = {}, dependencies = {}) {
         next: 'Restart the selected Agent in this project and approve its MCP/project/hook trust prompts. For Codex, trust the project and review the installed hooks with /hooks.' };
     });
     // User Skills are shared across projects and outside the project rollback boundary.
-    if (flags['with-skill']) {
-      result.skills = [];
-      result.skillErrors = [];
-      for (const agent of agents) {
-        try { result.skills.push(manageSkill(root, 'install', { agent })); }
-        catch (error) { result.skillErrors.push(agent + ': ' + error.message); }
-      }
+    if (!dependencies.repair && !dependencies.reselect) {
+      result.skillMode = skillMode;
+      result.skillResults = configureSkills([{ project: root, agents }], skillMode);
+      result.skills = result.skillResults.flatMap(item => item.skill || []);
+      result.skillErrors = result.skillResults.filter(item => item.action === 'failed').map(item => item.agent + ': ' + item.error);
       if (result.skillErrors.length) {
         result.status = 'partial';
-        result.next = 'Project installed. Inspect mmx skill status --json and retry only the failed Skill installation. ' + result.next;
+        result.next = 'Project installed. Follow failed skillResults[].next only. Do not repeat setup or project creation. ' + result.next;
       }
     }
     return result;
@@ -360,7 +361,7 @@ export async function setup(root, flags = {}, dependencies = {}) {
     if (error.name === 'ExitPromptError') throw new Error('Setup cancelled.');
     const quote = value => "'" + String(value).replaceAll("'", "'\"'\"'") + "'";
     const retry = recovery?.brainId
-      ? `Cloud Project was created and retained. Resume without creating it again: mmx --project ${quote(root)} setup --brain-id ${quote(recovery.brainId)} --server ${quote(recovery.server)} --agent ${quote(selectedAgents)}`
+      ? `Cloud Project was created and retained. Resume without creating it again: mmx --project ${quote(root)} setup${machine ? ' -agent' : ''}${skillFlag ? ' ' + skillFlag : ''} --brain-id ${quote(recovery.brainId)} --server ${quote(recovery.server)} --agent ${quote(selectedAgents)}`
       : 'Check the error above, then rerun the command. If Project creation has an unknown outcome, list Projects before retrying creation.';
     if (machine) return { ...errorResult(error), outcome: 'unknown', installed: false, stage, next: retry, ...(recovery?.brainId ? { recovery: { brainId: recovery.brainId, server: recovery.server } } : {}) };
     throw new CliError(error instanceof CliError ? error.code : 'COMMAND_FAILED', `${stage} failed: ${error.message}\n${retry}`, { next: retry, outcome: error.outcome || 'unknown', cause: error });

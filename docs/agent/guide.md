@@ -135,7 +135,7 @@ The separate token lasts 15 minutes and survives the parent's normal Stop/new tu
 
 For discovery alone, use `mmx skill status --json`. Only when requested, install with `mmx skill install --agent codex` or select claude-code, opencode, antigravity or cursor. User scope is shared across projects. Use `--scope project` to limit discovery. Reload the host. An existing externally managed Skill should be maintained through its original installer.
 
-For agent-assisted setup in the intended project, add `--with-skill` only if user-scope registration is also requested. Keep it across retries.
+For agent-assisted setup in the intended project, preserve resumeFlags on every step. User Skill registration is automatic unless disabled. Use --no-skill to opt out and --with-skill to re-enable only when requested.
 
 ```sh
 mmx setup -agent --agent codex
@@ -152,7 +152,7 @@ mmx setup -agent --agent codex
 | Existing Project selected | Retry with `--brain-id ID`, omitting `--workspace-id`. |
 | New Project selected | Run with `--workspace-id ID --name NAME`; obtain consent for shared Workspace access before adding `--confirm`. A suggestion or `--yes` is not creation consent. Reconcile an unknown creation outcome before creating again. |
 | Conflict/error | Follow recovery information. Obtain consent for `--migrate`; preserve unrelated integrations and host policy. `--local` requires the user's choice. |
-| Partial | With `--with-skill`, the project may be installed while user Skill registration failed. Inspect `skillErrors` and retry only the failed Skill. |
+| Partial | When installed=true, keep the project. Inspect skillResults and retry only failed Skill registration. Never recreate the project. |
 | Ready | Check `installed`, MCP connection/recall and `mmx doctor --online --json`; report warnings. The user must restart the host and approve trust prompts (Codex: `/hooks`). Configuration alone does not prove hook execution. |
 
 For a first migration from legacy releases such as 0.1.11, use an isolated runtime-capable release before replacing the global package: `npx --yes --package=@mindmux/cli@latest mmx update --refresh-integrations --json`. Confirm `runtimeReady: true`, no warnings and the intended per-project results; on failure, keep the original package and resolve the error. Repeat in unrecorded projects. The legacy package itself cannot perform this migration.

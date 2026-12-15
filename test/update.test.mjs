@@ -1,3 +1,4 @@
+import './isolated-home.mjs';
 import { runtimeEntry } from '../src/runtime.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -494,4 +495,21 @@ test('surviving stable setup receipt detects relocated hooks without an integrat
     refresh: async () => { assert.deepEqual(calls, []); return { refreshed: true, projects: [{ project: f.root, refreshed: true }], warnings: [] }; },
   });
   assert.equal(result.status, 'updated'); assert.equal(result.premigration.refreshed, true);
+});
+
+test('Agent update never opens a prompt and Skill-only refresh requests a restart', async t => {
+  const { root, home } = fixture(t);
+  const report = await update(root, { 'non-interactive': true }, {
+    home, check: async () => release, detect: async () => ({ kind: 'global', manager: 'npm' }),
+    prompts: { confirm: () => assert.fail('unexpected prompt') },
+  });
+  assert.equal(report.step, 'confirm_update');
+  const current = await update(root, { 'no-skill': true }, { home,
+    check: async () => ({ ...release, available: false }),
+    refresh: async (_, options) => {
+      assert.equal(options.noSkill, true);
+      return { projects: [], warnings: [], skills: [{}] };
+    } });
+  assert.match(current.next, /Restart/);
+  assert.doesNotMatch(formatUpdate(current), /No agent restart/);
 });
