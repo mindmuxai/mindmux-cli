@@ -1,3 +1,4 @@
+import { CliError } from './errors.mjs';
 import { acquireProcessLock } from './process-lock.mjs';
 import { execFile } from 'node:child_process';
 import { existsSync, realpathSync, mkdirSync, rmSync } from 'node:fs';
@@ -59,7 +60,7 @@ async function latestRelease(fetcher, timeout) {
   if (!semver.validRange(node)) throw new Error('Registry returned an invalid Node.js requirement.');
   return { latest: data.version, node };
 }
-export async function checkUpdate({ current = VERSION, fetcher = fetch, now = Date.now(), cachePath = join(homeDir(), 'update-check.json'), force = false, timeout = 3000 } = {}) {
+export async function checkUpdate({ current = VERSION, fetcher = fetch, now = Date.now(), cachePath = join(homeDir(), 'update-check.json'), force = false, timeout = 15_000 } = {}) {
   let cache = {};
   try { cache = readJson(cachePath, {}); } catch { /* A bad optional cache must not block the CLI. */ }
   if (!force && Number.isFinite(cache.checkedAt) && now >= cache.checkedAt && now - cache.checkedAt < DAY) {
@@ -72,6 +73,11 @@ export async function checkUpdate({ current = VERSION, fetcher = fetch, now = Da
     return { current, ...release, available: semver.gt(release.latest, current), cached: false };
   } catch (error) {
     try { writeJson(cachePath, { checkedAt: now, error: true }); } catch { /* Do not mask the network error. */ }
+    if (error.name === 'TimeoutError') {
+      throw new CliError('UPDATE_CHECK_TIMEOUT', 'npm version check timed out after ' + timeout + ' ms.', {
+        retryable: true, next: 'Check registry connectivity and retry mmx update --check. No installation started.', cause: error,
+      });
+    }
     throw error;
   }
 }
