@@ -206,7 +206,7 @@ export async function handleHook(root, agent, event, input, scope) {
   return freshScope(root, agent, event, input, scope) ? result : {};
 }
 
-export async function runHook(root, agent, event, input) {
+export async function runHook(root, agent, event, input, setDeadlineFallback) {
   if (['claude-code', 'codex', 'opencode'].includes(agent) && !hookProjectMatches(root, input)) return {};
   let revision;
   try {
@@ -223,13 +223,11 @@ export async function runHook(root, agent, event, input) {
       });
     } catch { return {}; }
   };
-  // No failing hook should block a task. Bound the entire process as well as individual requests.
-  const timer = setTimeout(() => {
-    console.log(JSON.stringify(fallback('timeout', 'Hook exceeded 8 seconds.')));
-    process.exit(0);
-  }, 8000);
+  // Recheck the captured binding and review generation at delivery time,
+  // including when the command deadline wins while a request is still pending.
+  setDeadlineFallback?.(() => fallback('timeout', 'Hook exceeded 8 seconds.'));
   try { return await withOperationBudget(6500, () => handleHook(root, agent, event, input, scope)); }
   catch (error) {
     return fallback('error', error.message.slice(0, 500));
-  } finally { clearTimeout(timer); }
+  }
 }
