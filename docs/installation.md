@@ -124,3 +124,7 @@ This installs the published 0.1.11 legacy package and synthetic new candidates i
 Hooks and MCP use a private runtime outside npm/pnpm/mise directories. After the first migration, package upgrades can no longer remove their CLI/Node entrypoints. Manual package upgrades keep the last provisioned runtime until `mmx update --refresh-integrations` synchronizes it. Legacy configurations should be migrated with an isolated new CLI before replacing the global package; see the first-migration procedure below. See [runtime architecture, migration and lifecycle](runtime.md).
 
 For the first upgrade from a legacy release such as 0.1.11, follow the [pre-migration procedure](runtime.md#first-migration-from-legacy-releases) before running the global installer. A failure then leaves the original package available.
+
+## Skill registration
+
+Setup and integration refresh register a [user Skill](skills.md) for configured hosts by default. Use `--no-skill` to persist an opt-out. After upgrading through the package manager, run `mmx update --refresh-integrations` from the new CLI. To pin a published CLI version, use `npm install -g @mindmux/cli@VERSION` with an actual release number. The bootstrap ships with that CLI. Older CLIs may only support `mmx --skill`.

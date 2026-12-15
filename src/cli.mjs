@@ -24,10 +24,13 @@ Setup:
   mmx pause | resume                       manually pause/resume automatic memory in this project
   mmx --skill                              print the self-contained Agent Skill (Markdown; read-only)
   mmx skill guide [TOPIC]                 recall, write, review, recovery, setup or uninstall
+  mmx skill disable --agent NAME           disable automatic registration without removing files
   mmx skill status [--json]               inspect user and project discovery files
   mmx skill install|update|uninstall --agent NAME [--scope user|project]
     Skill agents: codex, opencode, antigravity, cursor (shared), claude-code
-  mmx setup --with-skill --agent NAME     also install the user Skill for the selected host
+  mmx setup --agent NAME                  install integrations and user Skill by default
+  mmx setup --no-skill --agent NAME       disable automatic registration, keep existing files
+  mmx setup --with-skill --agent NAME     explicitly re-enable user Skill registration
   mmx setup [--agent NAME[,NAME]]           login, choose Brain, install agent integration
     Setup agents: claude-code, codex, opencode (2.x), antigravity
   mmx setup --local --agent codex --yes     local Brain without Cloud login
@@ -95,11 +98,13 @@ Run from a connected project, or pass --project PATH:
   mmx update                         check, confirm and upgrade with the owning npm/pnpm/mise installer
   mmx update --check                  check only; never install or change project files
   mmx update --check --json           machine-readable release check for agents
+  mmx update --no-skill               disable automatic user Skill registration for refreshed hosts
   mmx update --yes --json             upgrade without a terminal prompt; inspect warnings and refresh results
   mmx update --refresh-integrations   refresh offline using this CLI; do not install or check a release
   mmx update --all-projects           explicit alias for the default recorded-project refresh scope
   mmx update --manager npm|pnpm|mise   select an installer only if it owns this installation
 
+Updates register user Skills for successfully refreshed hosts unless disabled.
 Updates provision an independent Node/CLI runtime and refresh Hook commands and MCP launchers, and remove legacy MindMux instruction blocks in the current
 and recorded managed projects, even when this CLI is already current. Unrecorded
 projects need the refresh command from their own directory. Partial failures are
@@ -173,6 +178,8 @@ export async function main(argv = process.argv.slice(2)) {
     return;
   }
   if (flags.scope !== undefined && pos[0] !== 'skill') throw usageError('--scope is for mmx skill commands.');
+  if (flags['no-skill'] && (flags['with-skill'] || !['setup', 'update'].includes(pos[0]) || flags.check))
+    throw usageError('--no-skill requires setup or update and excludes --with-skill and --check.');
   if (flags['with-skill'] && pos[0] !== 'setup') throw usageError('--with-skill is for mmx setup.');
   if (pos[0] === 'skill' && pos[1] === 'guide' && !flags.help) {
     if (pos.length > 3 || Object.keys(flags).some(key => key !== 'project')) throw usageError('Run mmx skill guide [TOPIC] for Markdown.');
@@ -242,7 +249,7 @@ For optional local data/login deletion and manual recovery, see docs/uninstall.m
     const { manageSkill } = await import('./skill-install.mjs');
     const result = manageSkill(root, action, flags);
     if (flags.json) output(result);
-    else for (const item of result.skills || [result]) console.log([item.agents?.join(',') || item.agent, item.scope, item.state, item.path, item.error].filter(Boolean).join('  '));
+    else for (const item of result.skills || [result]) console.log([item.agents?.join(',') || item.agent, item.scope, item.state, item.preferences && JSON.stringify(item.preferences), item.path, item.error].filter(Boolean).join('  '));
     return;
   }
   if (command === 'update') {
@@ -251,13 +258,13 @@ For optional local data/login deletion and manual recovery, see docs/uninstall.m
       if (flags.check || flags.manager) throw usageError('Integration refresh cannot be combined with update selection flags.');
       // Older updaters call this entry without --all-projects after installing a release.
       // Default to the full recorded scope so their first upgrade also repairs other projects.
-      const result = await (await import('./update-projects.mjs')).refreshUpdateProjects(root, { allProjects: true });
+      const result = await (await import('./update-projects.mjs')).refreshUpdateProjects(root, { allProjects: true, noSkill: flags['no-skill'] });
       if (flags.json) output(result);
       else {
         const { formatRefresh } = await import('./update.mjs');
         console.log(formatRefresh({ refresh: result }).trimStart());
         for (const warning of result.warnings || []) console.error(`Warning: ${warning}`);
-        if (result.refreshed || result.runtimeRefreshed) console.log('\nRestart agents/MCP services using this CLI home.');
+        if (result.restartRequired) console.log('\nRestart agents/MCP services using this CLI home.');
       }
       if (result.warnings?.length) process.exitCode = 1;
       return;
@@ -289,6 +296,7 @@ For optional local data/login deletion and manual recovery, see docs/uninstall.m
   if (command === 'setup' || command === 'remove' || command === 'switch') {
     const { setup, removeSetup, switchBrain } = await import('./setup.mjs');
     const result = await (command === 'switch' ? switchBrain(root, flags) : command === 'setup' ? setup(root, flags) : removeSetup(root, flags));
+    if (!flags.json) for (const item of result.skillResults || []) console.log('Skill ' + item.agent + ' — ' + (item.reason || item.action));
     if (result.skillErrors?.length) {
       process.exitCode = 1;
       if (!flags.json) for (const message of result.skillErrors) console.error(message);

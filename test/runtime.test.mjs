@@ -1,3 +1,4 @@
+import './isolated-home.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, cpSync, copyFileSync, chmodSync, renameSync, readlinkSync, readFileSync, writeFileSync, symlinkSync, rmSync, realpathSync, readdirSync, existsSync } from 'node:fs';

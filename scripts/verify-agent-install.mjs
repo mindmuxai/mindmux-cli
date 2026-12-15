@@ -11,7 +11,7 @@ const exec = promisify(execFile);
 const source = fileURLToPath(new URL('..', import.meta.url));
 const dir = realpathSync(mkdtempSync(join(tmpdir(), 'mmx-agent-install-')));
 const root = join(dir, 'project'); mkdirSync(root);
-const env = { ...process.env, MINDMUX_HOME: join(dir, 'home'), CODEX_HOME: join(dir, 'codex'),
+const env = { ...process.env, HOME: dir, CLAUDE_CONFIG_DIR: join(dir, 'claude'), MINDMUX_HOME: join(dir, 'home'), CODEX_HOME: join(dir, 'codex'),
   npm_config_cache: join(dir, 'cache'), npm_config_prefix: join(dir, 'global'), MINDMUX_NO_UPDATE_CHECK: '1' };
 const run = async (bin, args, cwd = root) => {
   try { return (await exec(bin, args, { env, cwd, encoding: 'utf8', timeout: 180000, maxBuffer: 4 * 1024 * 1024 })).stdout; }
@@ -56,8 +56,9 @@ try {
   assert.equal(result.workspaceAutomaticallySelected, true);
   const ready = await call([...base, '--brain-id', result.choices[0].brainId]);
   assert.equal(ready.status, 'ready'); assert.equal(ready.mcp.connected, true); assert.equal(ready.mcp.recall, true);
+  assert.deepEqual(ready.skillResults.map(item => item.action), ['installed', 'installed']);
   const prefs = readFileSync(join(root, '.mindmux/preferences.json'), 'utf8');
-  assert.equal((await call(base)).status, 'ready'); // Resumes existing binding, no creation replay.
+  assert.deepEqual((await call(base)).skillResults.map(item => item.action), ['unchanged', 'unchanged']); // Resumes existing binding, no creation replay.
   assert.equal(JSON.parse(prefs).cloudBrain.brainId, 'test-brain');
   const doctor = await call(['doctor', '--online', '--json']); assert.equal(doctor.healthy, true);
   const clean = await call(['clean', '--yes', '--json']);

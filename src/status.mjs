@@ -110,6 +110,8 @@ export function formatStatus(report) {
   }
   lines.push('', report.adoption);
   if (report.binding.kind === 'unbound') lines.push('Run mmx setup to get started.');
+  if (report.runtime?.installed && report.runtime.version !== report.runtime.managementVersion)
+    lines.push('Run mmx update --refresh-integrations with the latest management CLI to synchronize versions.');
   for (const item of report.skills || []) if (item.state !== 'absent') lines.push('Skill ' + item.agent + ' (' + item.scope + '): ' + item.state);
   return lines.join('\n');
 }

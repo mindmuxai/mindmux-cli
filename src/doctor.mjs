@@ -101,7 +101,7 @@ export async function diagnose(root, flags = {}, dependencies = {}) {
     if (report.mcp.length) checks.push({ state: 'error', message: `Configuration preflight failed: ${error.message}`,
       next: 'Resolve the configuration conflict, then run mmx doctor again.' });
   }
-  const fixes = report.skills.filter(repairable);
+  const fixes = report.skills.filter(repairable).map(({ preferences, ...item }) => item);
   if (fixes.length) {
     const skillOnly = !repair.available || !checks.some(item => item.state === 'error');
     if (skillOnly) repair = { available: true, skillOnly, actions: [], files: [], note: 'Only repair recorded Skills. Restart affected agents.' };

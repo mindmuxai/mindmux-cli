@@ -59,7 +59,7 @@ To start setup again, `mmx clean` resets local integration, binding, local Brain
 - [Brain commands](docs/brain.md) — query, write and index operations.
 - [Agent-assisted installation](docs/agent-install.md) — non-interactive setup for agents.
 - [Cloud login](docs/cloud.md) — authentication and binding.
-- [Agent Skills](docs/skills.md) — optional discovery, offline guides and compact hooks.
+- [Agent Skills](docs/skills.md) — automatic user discovery, offline guides and compact hooks.
 - [Agent behavior](docs/agents.md) — hooks, memory reviews and limits.
 - [Machine interface](docs/machine-interface.md) — command schemas and structured errors.
 - [Development](docs/development.md) — tests and verification.

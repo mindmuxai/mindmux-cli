@@ -23,7 +23,7 @@ console.log(`Isolated regression directory: ${dir}`);
 const packEnv = { ...process.env, npm_config_cache: cache };
 const oldPack = JSON.parse(await command('npm', ['pack', '@mindmux/cli@0.1.11', '--json', '--pack-destination', dir, '--registry=https://registry.npmjs.org'], packEnv));
 const packs = { old: join(dir, oldPack[0].filename) };
-for (const [label, version] of [['new', '0.1.12'], ['external', '0.1.13']]) {
+for (const [label, version] of [['new', '0.1.19'], ['external', '0.1.20']]) {
   const root = join(dir, label); mkdirSync(root);
   for (const file of ['bin', 'src', 'skills', 'docs', 'README.md', 'LICENSE', 'package.json']) cpSync(join(source, file), join(root, file), { recursive: true });
   const pkg = JSON.parse(readFileSync(join(root, 'package.json'))); pkg.version = version; writeFileSync(join(root, 'package.json'), JSON.stringify(pkg));
@@ -33,7 +33,7 @@ const pnpm = managers.includes('pnpm') ? await command('/usr/bin/which', ['pnpm'
 for (const manager of managers) {
   console.log(`${manager}: installing published 0.1.11…`);
   const prefix = join(dir, manager), binDir = join(prefix, 'bin'); mkdirSync(binDir, { recursive: true });
-  const env = { ...process.env, MINDMUX_HOME: join(prefix, 'home'), CODEX_HOME: join(prefix, 'codex'), npm_config_cache: cache, PATH: `${binDir}:${process.env.PATH}`, MINDMUX_NO_UPDATE_CHECK: '1', CI: 'true' };
+  const env = { ...process.env, HOME: prefix, CLAUDE_CONFIG_DIR: join(prefix, 'claude'), MINDMUX_HOME: join(prefix, 'home'), CODEX_HOME: join(prefix, 'codex'), npm_config_cache: cache, PATH: `${binDir}:${process.env.PATH}`, MINDMUX_NO_UPDATE_CHECK: '1', CI: 'true' };
   delete env.npm_config_prefix; delete env.NPM_CONFIG_PREFIX;
   if (manager === 'npm') env.npm_config_prefix = prefix;
   else { env.PNPM_HOME = binDir; env.npm_config_global_dir = join(prefix, 'global'); env.npm_config_global_bin_dir = binDir; env.npm_config_store_dir = join(prefix, 'store'); }
@@ -43,7 +43,7 @@ for (const manager of managers) {
     if (name === process.execPath && args.includes('--refresh-integrations')) { legacyRefreshTimeout = options.timeout; assert.equal(legacyRefreshTimeout, 30000); }
     if (name === 'npm' && manager === 'pnpm' && args[0] === 'root') throw new Error('npm does not own this installation');
     if (name === 'pnpm' && manager === 'npm') throw new Error('pnpm does not own this installation');
-    const actual = args.map(arg => arg === '@mindmux/cli@0.1.12' ? packs.new : arg);
+    const actual = args.map(arg => arg === '@mindmux/cli@0.1.19' ? packs.new : arg);
     return command(name === process.execPath ? originalNode : name === 'pnpm' ? pnpm : name, actual, env, dir, options);
   };
   const install = pack => run(manager, [manager === 'npm' ? 'install' : 'add', '-g', pack, '--registry=https://registry.npmjs.org'], { timeout: 180000 });
@@ -78,14 +78,14 @@ for (const manager of managers) {
   // tarball spec. The installer, new-CLI child and migration are real processes.
   const api = await import(pathToFileURL(join(oldPackage, 'src/update.mjs')).href);
   const result = await api.update(projects[0], { yes: true, json: true }, { run, current: '0.1.11', home: env.MINDMUX_HOME,
-    check: async () => ({ current: '0.1.11', latest: '0.1.12', node: '>=22', available: true }) });
+    check: async () => ({ current: '0.1.11', latest: '0.1.19', node: '>=22', available: true }) });
   assert.equal(result.status, 'updated'); assert.deepEqual(result.warnings, []);
   assert.equal(result.refresh.projects.filter(p => p.refreshed).length, projects.length);
   const updatedPackage = realpathSync(join(rootDir, '@mindmux/cli'));
   if (oldPackage !== updatedPackage) rmSync(oldPackage, { recursive: true, force: true });
   rmSync(originalNode);
   const entry = join(env.MINDMUX_HOME, 'runtime/mmx'), minimal = { ...env, PATH: '' };
-  assert.equal(await command(entry, ['--version'], minimal), '0.1.12');
+  assert.equal(await command(entry, ['--version'], minimal), '0.1.19');
   async function verify(project) {
     assert.equal(readFileSync(join(project, '.mindmux/preferences.json'), 'utf8'), saved.get(project));
     for (const file of ['.codex/config.toml', '.codex/hooks.json', '.mcp.json', '.claude/settings.local.json']) {
@@ -110,8 +110,13 @@ for (const manager of managers) {
   }
   for (const project of projects) await verify(project);
   console.log(`${manager}: legacy updater migration and removal of old package/Node passed; testing external upgrade…`);
-  // An upgrade must not opt existing projects into discovery. Explicit project
-  // installations have their own receipts, including outside setup manifests.
+  // Legacy migration creates only user registrations. Preserve explicit removal.
+  assert.deepEqual(result.refresh.skillResults.map(item => item.action), ['installed', 'installed']);
+  const userSkill = join(prefix, '.agents/skills/mindmux-cli');
+  assert.ok(existsSync(join(userSkill, 'SKILL.md')));
+  assert.ok(existsSync(join(env.CLAUDE_CONFIG_DIR, 'skills/mindmux-cli/SKILL.md')));
+  await command(entry, ['skill', 'uninstall', '--agent', 'codex', '-agent'], minimal);
+  assert.equal(existsSync(userSkill), false);
   const discovery = join(projects[0], '.agents/skills/mindmux-cli');
   assert.equal(existsSync(discovery), false);
   assert.match(await command(entry, ['--skill'], minimal), /## 4. Complete a supplied review/);
@@ -122,7 +127,7 @@ for (const manager of managers) {
   rmSync(ref);
   await install(packs.external);
   const externalPackage = realpathSync(join(rootDir, '@mindmux/cli'));
-  assert.equal(await command(entry, ['--version'], minimal), '0.1.12');
+  assert.equal(await command(entry, ['--version'], minimal), '0.1.19');
   // Real external upgrade without refresh keeps the independent old runtime.
   // Also remove the new physical package, proving runtime dependency isolation.
   rmSync(externalPackage, { recursive: true });
@@ -130,8 +135,10 @@ for (const manager of managers) {
   await install(packs.external);
   const latestPackage = realpathSync(join(rootDir, '@mindmux/cli'));
   const refreshed = JSON.parse(await command(process.execPath, [join(latestPackage, 'bin/mmx.mjs'), '--project', projects[0], 'update', '--refresh-integrations', '--json'], env));
-  assert.deepEqual(refreshed.warnings, []); assert.equal(await command(entry, ['--version'], minimal), '0.1.13');
+  assert.deepEqual(refreshed.warnings, []); assert.equal(await command(entry, ['--version'], minimal), '0.1.20');
   for (const project of projects) await verify(project);
+  assert.equal(existsSync(userSkill), false);
+  assert.equal(refreshed.skillResults.find(item => item.agent === 'codex').reason, 'disabled');
   assert.deepEqual(refreshed.skills.map(item => item.path), [discovery]);
   assert.ok(existsSync(ref));
   assert.equal(readFileSync(join(discovery, 'SKILL.md'), 'utf8'), bootstrap);

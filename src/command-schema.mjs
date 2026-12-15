@@ -5,7 +5,7 @@ import { PAGE_CATEGORIES, ROOT_BODY_DESCRIPTION } from './brain-contract.mjs';
 
 export const OPTIONS = Object.fromEntries([
   ...['scope', 'project', 'agent', 'brain-id', 'server', 'workspace-id', 'name', 'description', 'id', 'title', 'category', 'status', 'source', 'expected-version', 'change-kind', 'summary', 'kind', 'args', 'review-token', 'outcome', 'reason', 'manager'].map(key => [key, { type: 'string' }]),
-  ...['with-skill', 'local', 'online', 'no-open', 'confirm', 'help', 'version', 'skill', 'yes', 'migrate', 'json', 'keep-login', 'include-external-data', 'fix', 'check', 'refresh-integrations', 'all-projects', 'non-interactive', 'support', 'dry-run', 'keep-cli'].map(key => [key, { type: 'boolean' }]),
+  ...['no-skill', 'with-skill', 'local', 'online', 'no-open', 'confirm', 'help', 'version', 'skill', 'yes', 'migrate', 'json', 'keep-login', 'include-external-data', 'fix', 'check', 'refresh-integrations', 'all-projects', 'non-interactive', 'support', 'dry-run', 'keep-cli'].map(key => [key, { type: 'boolean' }]),
 ]);
 // Parse output intent even when parseArgs rejects another argument. Never mistake
 // string option values or literal arguments after -- for an output flag.
@@ -117,9 +117,11 @@ function brainOutputSchema(operation) {
     default: return resultObject({ ...page.properties, page, raw: { type: 'string' } });
   }
 }
-const setupProperties = Object.fromEntries(['with-skill', 'agent', 'brain-id', 'server', 'workspace-id', 'name', 'description', 'local', 'yes', 'confirm', 'non-interactive', 'migrate', 'no-open', 'json'].map(key => [key, { type: OPTIONS[key].type }]));
+const setupProperties = Object.fromEntries(['no-skill', 'with-skill', 'agent', 'brain-id', 'server', 'workspace-id', 'name', 'description', 'local', 'yes', 'confirm', 'non-interactive', 'migrate', 'no-open', 'json'].map(key => [key, { type: OPTIONS[key].type }]));
 setupProperties.agent.description = 'Comma-separated host IDs: claude-code, codex, opencode, antigravity. Use the current host by default; configure additional hosts only when explicitly requested.';
 const otherCommands = {
+  'skill disable': { description: 'Disable automatic user registration and keep existing files.', effect: 'configuration-write',
+    inputSchema: { type: 'object', required: ['agent'], additionalProperties: false, properties: { agent: enumeration(skillAgents), json: { type: 'boolean' }, 'non-interactive': { type: 'boolean' } } } },
   'skill guide': { description: 'Read installed Markdown guidance offline.', positional: '[recall|write|review|recovery|setup|uninstall]', effect: 'read', outputSchema: { type: 'string' } },
   ...Object.fromEntries(['install', 'status', 'update', 'uninstall'].map(action => ['skill ' + action, {
     description: action + ' MindMux Skill. Scope defaults to user for changes. Status lists both scopes.',
@@ -127,11 +129,11 @@ const otherCommands = {
     inputSchema: { type: 'object', required: action === 'status' ? [] : ['agent'], additionalProperties: false,
       properties: { agent: enumeration(skillAgents), scope: enumeration(['user', 'project']), json: { type: 'boolean' }, 'non-interactive': { type: 'boolean' } } }
   }])),
-  setup: { description: 'Login, select a Brain and install project integrations. -agent aliases --non-interactive --json.', effect: 'configuration-and-cloud-write', inputSchema: { type: 'object', properties: setupProperties, additionalProperties: false }, notes: ['Use -agent for resumable Agent setup. input_required is a successful intermediate state. Never guess user selections.', 'select_agent supports multiple hosts: selectionMode=multiple and minSelections=1. Return selected choice IDs as comma-separated --agent; use conversation if a permitted multi-select question tool is unavailable.', 'Project creation requires explicit confirmation. --local excludes Cloud selection flags. --brain-id excludes --workspace-id/--name. --name requires --workspace-id.'] },
+  setup: { description: 'Login, select a Brain and install project integrations. -agent aliases --non-interactive --json.', effect: 'configuration-and-cloud-write', inputSchema: { type: 'object', properties: setupProperties, additionalProperties: false }, notes: ['Setup registers user Skills by default. --no-skill disables automatic registration. --with-skill re-enables it. Preserve resumeFlags on each step. Never combine these options.', 'When installed=true and status=partial, inspect skillResults and repair only failed Skills. Never repeat project creation.', 'Use -agent for resumable Agent setup. input_required is a successful intermediate state. Never guess user selections.', 'select_agent supports multiple hosts: selectionMode=multiple and minSelections=1. Return selected choice IDs as comma-separated --agent; use conversation if a permitted multi-select question tool is unavailable.', 'Project creation requires explicit confirmation. --local excludes Cloud selection flags. --brain-id excludes --workspace-id/--name. --name requires --workspace-id.'] },
   status: { description: 'Inspect configuration and observed activity.', flags: ['online', 'json'], effect: 'read' },
   doctor: { description: 'Diagnose connectivity; --fix explicitly repairs configuration.', flags: ['online', 'json', 'fix', 'yes', 'support'], effect: 'configuration-write-with-fix' },
   uninstall: { description: 'Remove current and recorded project integrations, then uninstall the owning global npm/pnpm package. Preserve Brain data and login.', flags: ['dry-run', 'keep-cli', 'yes', 'json', 'non-interactive', 'manager'], effect: 'configuration-and-installation-delete', notes: ['Discovery is limited to the current project and this CLI home records. Remove unrecorded connect-only integrations separately with --keep-cli. Configuration failures block package removal. Other installers require manual package removal.'] },
-  update: { description: 'Upgrade with the owning installer and refresh managed connections.', flags: ['check', 'yes', 'json', 'manager', 'refresh-integrations', 'all-projects'], effect: 'installation-write-unless-check' },
+  update: { description: 'Upgrade with the owning installer and refresh managed connections.', flags: ['check', 'yes', 'json', 'manager', 'refresh-integrations', 'all-projects', 'no-skill', 'non-interactive'], notes: ['-agent implies JSON without prompts. Use --yes only after approval. --no-skill disables automatic user registration for refreshed hosts and keeps existing files. Inspect refresh.skillResults and warnings.'], effect: 'installation-write-unless-check' },
   login: { description: 'Authorize Cloud access; use --non-interactive --json for resumable browser authorization.', flags: ['server', 'no-open', 'non-interactive', 'json', 'status'], effect: 'credentials-write' },
   logout: { description: 'Remove saved CLI credentials.', flags: ['server'], effect: 'credentials-write' },
   init: { description: 'Initialize a local Brain; --local is required.', flags: ['local'], effect: 'brain-write' },

@@ -1,4 +1,4 @@
-import { refreshSkills } from './skill-install.mjs';
+import { configureSkills, refreshSkills } from './skill-install.mjs';
 import { ensureRuntime, inspectRuntime } from './runtime.mjs';
 import { createHash } from 'node:crypto';
 import { existsSync, lstatSync, readdirSync, realpathSync } from 'node:fs';
@@ -69,7 +69,7 @@ export async function refreshUpdateProjects(root, options = {}, dependencies = {
   // an existing shared runtime even when this invocation has no project entries.
   if ((!options.home || options.home === homeDir()) && inspectRuntime().installed) {
     try { const before = inspectRuntime(); const after = ensureRuntime(); runtimeRefreshed = before.contentId !== after.contentId || !before.ready; runtimeVersion = after.version; runtimePrepared = true; }
-    catch (error) { warnings.push(`Integration runtime could not be refreshed: ${error.message}. Run mmx update --refresh-integrations after resolving it.`); }
+    catch (error) { warnings.push(`Integration runtime could not be refreshed: ${error.message}. Run mmx update --refresh-integrations${options.noSkill ? ' --no-skill' : ''} after resolving it.`); }
   }
   for (const project of plan.projects) {
     try {
@@ -86,5 +86,11 @@ export async function refreshUpdateProjects(root, options = {}, dependencies = {
   runtimeRefreshed ||= finalRuntime.ready && (!initialRuntime.ready || finalRuntime.contentId !== initialRuntime.contentId);
   runtimeVersion = finalRuntime.version;
   const skills = options.skipSkills ? [] : refreshSkills(options.home || homeDir(), options.allProjects ? undefined : root, warnings);
-  return { ...(skills.length ? { skills } : {}), runtimeReady: finalRuntime.ready, refreshed: projects.some(project => project.refreshed), projects, skipped: plan.skipped || [], warnings, ...(runtimeRefreshed ? { runtimeRefreshed, runtimeVersion } : {}) };
+  const skillResults = options.skipSkills ? [] : configureSkills(projects.filter(p => p.refreshed), options.noSkill ? 'disabled' : 'auto', options.home);
+  for (const item of skillResults) {
+    if (item.action === 'failed') warnings.push(item.agent + ' Skill: ' + item.error + ' ' + item.next);
+    if (['installed', 'updated'].includes(item.action)) skills.push(item.skill);
+  }
+  const restartRequired = runtimeRefreshed || projects.some(p => p.refreshed) || skills.length > 0;
+  return { restartRequired, skillResults, ...(skills.length ? { skills } : {}), runtimeReady: finalRuntime.ready, refreshed: projects.some(project => project.refreshed), projects, skipped: plan.skipped || [], warnings, ...(runtimeRefreshed ? { runtimeRefreshed, runtimeVersion } : {}) };
 }

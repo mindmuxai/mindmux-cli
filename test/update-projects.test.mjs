@@ -1,3 +1,4 @@
+import './isolated-home.mjs';
 import { runtimeEntry } from '../src/runtime.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';

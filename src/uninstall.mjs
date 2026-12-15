@@ -52,7 +52,7 @@ export async function uninstall(root, flags = {}, dependencies = {}) {
   if (!flags['keep-cli']) {
     try {
       report.skills = recordedSkills(home);
-      for (const skill of report.skills) if (['modified', 'newer'].includes(skill.state)) report.warnings.push('Preserving ' + skill.state + ' Skill: ' + skill.path);
+      for (const skill of report.skills) if (['modified', 'newer', 'incompatible'].includes(skill.state)) report.warnings.push('Preserving ' + skill.state + ' Skill: ' + skill.path);
     } catch (error) { report.warnings.push(error.message); }
   }
   if (projects.some(project => project.error) || report.warnings.length) return { ...report, status: 'blocked' };

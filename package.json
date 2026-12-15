@@ -18,9 +18,9 @@
     "node": ">=22"
   },
   "scripts": {
-    "test": "node --test test/*.test.mjs",
+    "test": "node --test --test-concurrency=3 test/*.test.mjs",
     "demo": "node scripts/demo.mjs",
-    "check": "node --check bin/mmx.mjs && node --check bin/mindmux.mjs && npm test"
+    "check": "node scripts/check-skill.mjs && node --check bin/mmx.mjs && node --check bin/mindmux.mjs && npm test"
   },
   "dependencies": {
     "@inquirer/prompts": "^7.10.1",

@@ -237,3 +237,115 @@ test('detached shared registration only forgets the requested host', t => {
   assert.equal(release('cursor').state, 'forgotten');
   assert.equal(existsSync(installed.path), false);
 });
+
+test('Agent setup preserves intent and opt-out through repeated registration and refresh', async t => {
+  const { root, cli, temp } = fixture(t);
+  const call = (...args) => JSON.parse(cli(...args, '-agent'));
+  assert.throws(() => call('setup', '--with-skill', '--no-skill'));
+  assert.deepEqual(readdirSync(root), []);
+  assert.deepEqual(call('setup', '--no-skill').resumeFlags, ['-agent', '--no-skill']);
+  assert.equal(call('schema', 'setup').inputSchema.properties['no-skill'].type, 'boolean');
+  const flags = { local: true, json: true, 'non-interactive': true, agent: 'codex' };
+  const run = extra => setup(root, { ...flags, ...extra }, { probe: async () => ({ recall: true }) });
+  const path = join(temp, '.agents/skills/mindmux-cli');
+  assert.equal((await run({ 'no-skill': true })).skillResults[0].reason, 'disabled');
+  assert.equal((await run()).skillResults[0].reason, 'disabled');
+  assert.equal(existsSync(path), false);
+  assert.equal((await run({ 'with-skill': true })).skillResults[0].action, 'installed');
+  assert.equal((await run()).skillResults[0].action, 'unchanged');
+  assert.equal(call('skill', 'uninstall', '--agent', 'codex').registered, false);
+  assert.equal(call('update', '--refresh-integrations').skillResults[0].reason, 'disabled');
+  assert.equal(existsSync(path), false);
+  assert.equal(call('skill', 'install', '--agent', 'codex').preferences.codex, 'enabled');
+  assert.equal(call('update', '--refresh-integrations', '--no-skill').skillResults[0].reason, 'disabled');
+  assert.ok(existsSync(path));
+  writeFileSync(join(path, 'SKILL.md'), 'edit');
+  const partial = await run({ 'with-skill': true });
+  assert.equal(partial.installed, true);
+  assert.equal(partial.status, 'partial');
+  assert.match(partial.skillResults[0].next, /skill status --agent codex/);
+  assert.equal(readFileSync(join(path, 'SKILL.md'), 'utf8'), 'edit');
+});
+
+test('migrate only successfully refreshed hosts, deduplicate and respect external and project copies', async t => {
+  const { root, home, temp } = fixture(t);
+  const { refreshUpdateProjects } = await import('../src/update-projects.mjs');
+  const other = join(temp, 'other');
+  mkdirSync(other);
+  const plan = { projects: [root, other, join(temp, 'failed')], warnings: [] };
+  const refresh = async project => {
+    if (project.endsWith('failed')) throw new Error('failed project');
+    return { refreshed: true, agents: ['codex', 'cursor', 'claude-code'] };
+  };
+  const migrate = () => refreshUpdateProjects(root, { home, plan }, { refresh });
+  const external = join(temp, 'claude/skills/mindmux-cli');
+  mkdirSync(external, { recursive: true });
+  const first = await migrate();
+  assert.deepEqual(first.skillResults.map(item => item.action), ['installed', 'registered', 'skipped']);
+  assert.equal(first.skillResults[2].reason, 'external');
+  assert.equal(first.skills.length, 1);
+  assert.equal(first.restartRequired, true);
+  assert.equal((await migrate()).skills, undefined);
+  assert.deepEqual(readdirSync(external), []);
+  rmSync(external, { recursive: true });
+  for (const project of [root, other]) manageSkill(project, 'install', { agent: 'claude-code', scope: 'project' });
+  assert.equal((await migrate()).skillResults[2].reason, 'project');
+  assert.equal(existsSync(external), false);
+});
+
+test('versioned references migrate across additions and removals without claiming foreign files', async t => {
+  const { root, temp, home } = fixture(t);
+  const { cpSync, symlinkSync } = await import('node:fs');
+  const { pathToFileURL } = await import('node:url');
+  const { digest, skillBundle } = await import('../src/skill-bundle.mjs');
+  const manifest = structuredClone(skillBundle().manifest);
+  const source = join(bin, '../..');
+  symlinkSync(join(source, 'node_modules'), join(temp, 'node_modules'));
+  const name = 'references/future.md';
+  async function release(id, extra) {
+    const pkg = join(temp, String(id));
+    for (const f of ['src', 'skills', 'package.json']) cpSync(join(source, f), join(pkg, f), { recursive: true });
+    mkdirSync(join(pkg, 'docs/agent'), { recursive: true });
+    if (extra) writeFileSync(join(pkg, 'skills/mindmux-cli', name), extra);
+    manifest.revision = id;
+    manifest.releases[id] = { ...manifest.releases[2], ...(extra ? { [name]: digest(extra) } : {}) };
+    writeFileSync(join(pkg, 'docs/agent/skill-manifest.json'), JSON.stringify(manifest));
+    return (await import(pathToFileURL(join(pkg, 'src/skill-install.mjs')))).manageSkill;
+  }
+  const installed = manageSkill(root, 'install', codex);
+  const path = join(installed.path, name);
+  const add = await release(3, 'reference');
+  writeFileSync(path, 'foreign');
+  assert.throws(() => add(root, 'update', codex), /modified/);
+  rmSync(path);
+  assert.equal(add(root, 'update', codex).revision, 3);
+  assert.throws(() => manageSkill(root, 'update', codex), /newer/);
+  const retire = await release(4);
+  writeFileSync(path, 'edit');
+  assert.throws(() => retire(root, 'update', codex), /modified/);
+  writeFileSync(path, 'reference');
+  assert.equal(retire(root, 'update', codex).revision, 4);
+  assert.equal(existsSync(path), false);
+  const dir = join(home, 'skill-installations'), file = join(dir, readdirSync(dir)[0]);
+  const record = JSON.parse(readFileSync(file));
+  record.allowed['SKILL.md'] = [digest('other build')];
+  writeFileSync(file, JSON.stringify(record));
+  assert.throws(() => retire(root, 'update', codex), /checksum/);
+});
+
+test('Agent preference failures must never recommend installing, and moved homes cannot duplicate ownership', async t => {
+  const { temp, root, home, cli } = fixture(t);
+  const { configureSkills } = await import('../src/skill-install.mjs');
+  const agent = 'claude-code';
+  manageSkill(root, 'install', { agent });
+  const release = acquireProcessLock(join(home, 'skills.lock'));
+  try {
+    const [result] = configureSkills([{ project: root, agents: [agent] }], 'disabled');
+    assert.match(result.next, /skill disable/);
+    assert.doesNotMatch(result.next, /skill install/);
+  } finally { release(); }
+  assert.equal(JSON.parse(cli('skill', 'disable', '--agent', agent, '-agent')).preference, 'disabled');
+  process.env.CLAUDE_CONFIG_DIR = join(temp, 'moved');
+  assert.throws(() => manageSkill(root, 'install', { agent }), /destination changed/);
+  assert.equal(existsSync(process.env.CLAUDE_CONFIG_DIR), false);
+});
