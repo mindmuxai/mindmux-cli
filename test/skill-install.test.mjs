@@ -52,8 +52,8 @@ test('offline discovery and topic guides need no setup, credentials or valid pre
   const text = readFileSync(join(result.path, 'SKILL.md'), 'utf8');
   assert.match(text, /name: mindmux-cli/);
   assert.match(text, /Respect MCP-only instructions/);
-  assert.match(text, /prefer the permitted CLI/);
-  assert.match(text, /Never switch tools to bypass a denial/);
+  assert.match(text, /start with .*mmx brain status --json.*when shell access and CLI use are allowed/);
+  assert.match(text, /Never switch tools to bypass a denial or access Brain files directly/);
   assert.match(text, /mmx --skill/);
   assert.ok(Buffer.byteLength(text) < 3072);
   assert.ok(existsSync(join(result.path, 'references/install.md')));
