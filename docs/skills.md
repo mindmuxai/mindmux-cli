@@ -32,6 +32,10 @@ Each managed destination has a private hash record in the CLI home's skill-insta
 
 For third-party distribution the canonical source is `skills/mindmux-cli`. Use a source installer only with a revision containing the bootstrap and reference. It will appear as external. The Cloud plugin has a separate lifecycle. Prefer the current project-bound tool or exact hook prefix for project tasks.
 
+## Choosing an interface
+
+When there is no hook context, start with `mmx brain status --json` in the intended project if the CLI is available and permitted. Stay with that interface for the task. For MCP-only hosts, use the bound MCP status operation. Respect approval refusals. Do not query the other interface or search the underlying files to work around a refusal.
+
 ## Experimental shorter hooks
 
 Set `MINDMUX_HOOK_GUIDANCE=compact` in the environment inherited by hook processes to try shorter runtime instructions. Unset it for the original instructions. Cursor rules remain unchanged. Presence of a Skill never selects this mode. Both paths retain scoped execution and review tokens. The shorter path still points to the installed manual without requiring a registered Skill. Selected body coverage reports included, none, partial or budget-limited. Included refers only to the selected bodies. Check partial-read warnings separately. Reuse supplied knowledge and read missing material explicitly. Never retry a failed Cloud write against another target.
