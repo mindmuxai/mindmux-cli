@@ -51,6 +51,9 @@ test('offline discovery and topic guides need no setup, credentials or valid pre
   assert.equal(result.state, 'current');
   const text = readFileSync(join(result.path, 'SKILL.md'), 'utf8');
   assert.match(text, /name: mindmux-cli/);
+  assert.match(text, /Respect MCP-only instructions/);
+  assert.match(text, /prefer the permitted CLI/);
+  assert.match(text, /Never switch tools to bypass a denial/);
   assert.match(text, /mmx --skill/);
   assert.ok(Buffer.byteLength(text) < 3072);
   assert.ok(existsSync(join(result.path, 'references/install.md')));
@@ -140,6 +143,35 @@ test('compact guidance is opt-in, preserves review, adds selected knowledge with
   assert.ok(Buffer.byteLength(compact) <= 9500);
   assert.equal((compact.match(/Page \[\[memory-/g) || []).length, 3);
   assert.ok(compact.split('## Retrieved Brain context')[1].length > legacy.split('## Retrieved Brain context')[1].length);
+});
+
+test('compact updates use known IDs without skipping fresh reads or token review', t => {
+  const { root, cli, hook } = fixture(t);
+  cli('init', '--local');
+  execFileSync(process.execPath, [bin, 'brain', 'create', '--id', 'maple', '--title', 'Maple', '--category', 'decision'],
+    { cwd: root, input: 'Maple cache lifetime is 47 seconds.' });
+  const skill = readFileSync(join(manageSkill(root, 'install', codex).path, 'SKILL.md'), 'utf8');
+  assert.match(skill, /go directly to .*brain read ID/);
+  assert.match(skill, /when the target is unclear/);
+  assert.match(skill, /Otherwise use .*skill guide write/);
+  const prompt = id => hook('codex', { prompt: 'Maple', session_id: id, turn_id: id }).hookSpecificOutput.additionalContext;
+  const full = prompt('full');
+  assert.match(full, /Before every Page update.*brain read <id>/);
+  process.env.MINDMUX_HOOK_GUIDANCE = 'compact';
+  const compact = prompt('compact');
+  assert.ok(Buffer.byteLength(compact) < Buffer.byteLength(full) / 2);
+  assert.match(compact, /Selected bodies: included/);
+  assert.match(compact, /Page \[\[maple\]\].*version/);
+  assert.match(compact, /47 seconds/);
+  assert.doesNotMatch(compact, /run brain index for the complete directory/);
+  assert.match(compact, /brain read ID.*brain update ID --expected-version VERSION.*full revised body.*Read back to verify/);
+  const tokens = [...compact.matchAll(/--review-token (\S+)/g)].map(m => m[1]);
+  assert.equal(tokens.length, 2);
+  assert.equal(tokens[0], tokens[1]);
+  assert.match(compact, /saved only for verified token-bearing writes/);
+  assert.match(compact, /Never replay uncertain writes/);
+  delete process.env.MINDMUX_HOOK_GUIDANCE;
+  assert.match(prompt('restored'), /run brain index for the complete directory/);
 });
 
 test('older management CLI preserves newer Skill revisions, even on repair or reinstall', t => {
@@ -299,6 +331,7 @@ test('versioned references migrate across additions and removals without claimin
   const { pathToFileURL } = await import('node:url');
   const { digest, skillBundle } = await import('../src/skill-bundle.mjs');
   const manifest = structuredClone(skillBundle().manifest);
+  const baseRevision = manifest.revision;
   const source = join(bin, '../..');
   symlinkSync(join(source, 'node_modules'), join(temp, 'node_modules'));
   const name = 'references/future.md';
@@ -308,23 +341,23 @@ test('versioned references migrate across additions and removals without claimin
     mkdirSync(join(pkg, 'docs/agent'), { recursive: true });
     if (extra) writeFileSync(join(pkg, 'skills/mindmux-cli', name), extra);
     manifest.revision = id;
-    manifest.releases[id] = { ...manifest.releases[2], ...(extra ? { [name]: digest(extra) } : {}) };
+    manifest.releases[id] = { ...manifest.releases[baseRevision], ...(extra ? { [name]: digest(extra) } : {}) };
     writeFileSync(join(pkg, 'docs/agent/skill-manifest.json'), JSON.stringify(manifest));
     return (await import(pathToFileURL(join(pkg, 'src/skill-install.mjs')))).manageSkill;
   }
   const installed = manageSkill(root, 'install', codex);
   const path = join(installed.path, name);
-  const add = await release(3, 'reference');
+  const add = await release(baseRevision + 1, 'reference');
   writeFileSync(path, 'foreign');
   assert.throws(() => add(root, 'update', codex), /modified/);
   rmSync(path);
-  assert.equal(add(root, 'update', codex).revision, 3);
+  assert.equal(add(root, 'update', codex).revision, baseRevision + 1);
   assert.throws(() => manageSkill(root, 'update', codex), /newer/);
-  const retire = await release(4);
+  const retire = await release(baseRevision + 2);
   writeFileSync(path, 'edit');
   assert.throws(() => retire(root, 'update', codex), /modified/);
   writeFileSync(path, 'reference');
-  assert.equal(retire(root, 'update', codex).revision, 4);
+  assert.equal(retire(root, 'update', codex).revision, baseRevision + 2);
   assert.equal(existsSync(path), false);
   const dir = join(home, 'skill-installations'), file = join(dir, readdirSync(dir)[0]);
   const record = JSON.parse(readFileSync(file));
