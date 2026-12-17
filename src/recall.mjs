@@ -54,7 +54,8 @@ export async function recall(brain, prompt = '', { includePolicy = true, maxByte
   if (warnings.length) sections.push('MindMux recall is partial: some optional reads failed or exceeded the time budget. Available current index/content follows. Missing content is unknown; read relevant Pages explicitly before decisions or updates.');
   const bytes = text => Buffer.byteLength(text);
   const remaining = () => maxBytes - bytes(sections.join('\n\n')) - 2;
-  const indexHeader = `Active Brain index (${pages.length} pages; source: ${index.source || 'cloud-index'}):\nUse brain read <id> for relevant pages; run brain index for the complete directory.\n`;
+  const indexHeader = `Active Brain index (${pages.length} pages; source: ${index.source || 'cloud-index'}):\n`
+    + (showCoverage ? '' : 'Use brain read <id> for relevant pages; run brain index for the complete directory.\n');
   const pageIds = [], rootSlugs = [];
   const coverage = 'Selected bodies: ';
   const coverageIndex = sections.length;

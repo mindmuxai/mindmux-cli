@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "revision": 2,
+  "revision": 3,
   "minCLI": "0.1.18",
   "releases": {
     "1": {
@@ -10,6 +10,10 @@
     "2": {
       "references/install.md": "8ec0aee08d08f1dd8f83572bec7e26c90022371401a3f219595c1c9ff131282b",
       "SKILL.md": "6ee95fbc7313e213cbdd586c9abba4f8e3edffaba80d08a780d3d1e380688ef3"
+    },
+    "3": {
+      "references/install.md": "8ec0aee08d08f1dd8f83572bec7e26c90022371401a3f219595c1c9ff131282b",
+      "SKILL.md": "e48d3ef6fc9af2819abc2351941e219212ce7e032eab5f9006be69715dc45276"
     }
   }
 }
